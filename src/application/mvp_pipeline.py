@@ -1,0 +1,471 @@
+"""Document loading, review metadata, and export helpers for the local OCR MVP."""
+
+from __future__ import annotations
+
+import difflib
+import io
+import json
+import re
+import tempfile
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal, Protocol
+import xml.etree.ElementTree as ET
+
+import pymupdf
+from PIL import Image, ImageFilter, ImageOps
+from src.inference.line_detection import LineDetection, detect_text_lines
+
+
+SUPPORTED_INPUTS = {".jpg", ".jpeg", ".png", ".pdf"}
+PDF_RENDER_DPI = 150
+UNCERTAINTY_PATTERN = re.compile(r"\[\[\?(.*?)\?\]\]", re.DOTALL)
+REPEATED_SYMBOL_PATTERN = re.compile(r"([^\w\s])\1{3,}", re.UNICODE)
+REPEATED_WORD_PATTERN = re.compile(r"\b([\w']+)(?:\s+\1){2,}\b", re.IGNORECASE | re.UNICODE)
+RetryPreprocessing = Literal["sharpened_grayscale", "threshold_170"]
+
+
+class ImageRecognizer(Protocol):
+    """Small interface shared by TrOCR and lightweight test doubles."""
+
+    def predict_image(self, image: Image.Image) -> str: ...
+
+
+@dataclass
+class LineRegion:
+    """A text-line rectangle and its immutable OCR result."""
+
+    bbox: tuple[int, int, int, int]
+    raw_text: str = ""
+    retries: list[RetryResult] = field(default_factory=list)
+    paragraph_before: bool = False
+
+
+@dataclass
+class RetryResult:
+    """An explicitly labeled alternative OCR result that never replaces the original."""
+
+    preprocessing: RetryPreprocessing
+    text: str
+    suspicion_flags: list[str]
+
+
+@dataclass
+class DocumentPage:
+    """A page image with OCR coordinates and its original PDF page dimensions."""
+
+    page_number: int
+    image: Image.Image
+    page_size_points: tuple[float, float]
+    regions: list[LineRegion] = field(default_factory=list)
+    recognized: bool = False
+    corrected_text: str = ""
+
+    @property
+    def raw_text(self) -> str:
+        return "\n".join(
+            ("\n" if region.paragraph_before else "") + region.raw_text
+            for region in self.regions
+        )
+
+
+@dataclass
+class OCRDocument:
+    """An input document and its rasterized pages."""
+
+    source_path: Path
+    pages: list[DocumentPage]
+    is_pdf: bool
+    ocr_instructions: str = ""
+
+
+def preprocess_page(image: Image.Image) -> Image.Image:
+    """Normalize contrast for recognition without changing the export background."""
+    grayscale = ImageOps.grayscale(image)
+    return ImageOps.autocontrast(grayscale).convert("RGB")
+
+
+def preprocess_retry_line(image: Image.Image, method: RetryPreprocessing) -> Image.Image:
+    """Apply a named, deterministic alternate preprocessing to a single line crop."""
+    grayscale = ImageOps.grayscale(image)
+    if method == "sharpened_grayscale":
+        enhanced = ImageOps.autocontrast(grayscale)
+        return enhanced.filter(ImageFilter.UnsharpMask(radius=2, percent=150, threshold=3)).convert("RGB")
+    if method == "threshold_170":
+        contrasted = ImageOps.autocontrast(grayscale)
+        thresholded = contrasted.point(lambda value: 255 if value >= 170 else 0)
+        return thresholded.convert("RGB")
+    raise ValueError(f"Unsupported retry preprocessing method: {method}")
+
+
+def _crop_region(page: DocumentPage, region: LineRegion) -> Image.Image:
+    """Crop RGB page pixels with modest scale-aware padding, matching IAM crop preparation."""
+    x0, y0, x1, y1 = region.bbox
+    if x1 <= x0 or y1 <= y0:
+        raise ValueError("A line box has invalid coordinates. Correct the box before OCR.")
+    width, height = x1 - x0, y1 - y0
+    pad_x = max(2, round(width * 0.01))
+    pad_y = max(2, round(height * 0.05))
+    crop_box = (
+        max(0, x0 - pad_x),
+        max(0, y0 - pad_y),
+        min(page.image.width, x1 + pad_x),
+        min(page.image.height, y1 + pad_y),
+    )
+    return page.image.convert("RGB").crop(crop_box)
+
+
+def suspicion_flags(text: str) -> list[str]:
+    """Flag obvious OCR artifacts for review without changing the transcription."""
+    flags: list[str] = []
+    if not text.strip():
+        return ["Empty OCR output; verify the crop and recognize this line again."]
+    visible = [character for character in text if not character.isspace()]
+    if len(visible) >= 5 and sum(character.isalpha() for character in visible) / len(visible) < 0.2:
+        flags.append("Mostly nonalphabetic output; verify this line against the image.")
+    if REPEATED_SYMBOL_PATTERN.search(text):
+        flags.append("Repeated punctuation or symbol run; verify this line against the image.")
+    if REPEATED_WORD_PATTERN.search(text):
+        flags.append("Repeated word sequence; verify this line against the image.")
+    return flags
+
+
+def is_page_sized_region(page: DocumentPage, region: LineRegion) -> bool:
+    """Identify boxes too large to plausibly be a single handwritten text line."""
+    x0, y0, x1, y1 = region.bbox
+    width = max(0, min(page.image.width, x1) - max(0, x0))
+    height = max(0, min(page.image.height, y1) - max(0, y0))
+    page_area = page.image.width * page.image.height
+    region_area = width * height
+    return (
+        height >= page.image.height * 0.35
+        or region_area >= page_area * 0.55
+    )
+
+
+def detect_page_lines(page: DocumentPage) -> LineDetection:
+    """Return estimated line regions without changing page state."""
+    return detect_text_lines(page.image)
+
+
+def apply_detected_lines(page: DocumentPage, detection: LineDetection) -> None:
+    """Install detector boxes in reading order without changing OCR data."""
+    if page.recognized:
+        raise ValueError("This page already has immutable raw OCR. Clear the page before changing line boxes.")
+    page.regions = [
+        LineRegion(box, paragraph_before=index in detection.paragraph_breaks)
+        for index, box in enumerate(detection.boxes)
+    ]
+
+
+def load_document(source_path: str | Path, dpi: int = PDF_RENDER_DPI) -> OCRDocument:
+    """Load one JPG/PNG or rasterize every page of a PDF for review and OCR."""
+    if dpi <= 0:
+        raise ValueError("PDF render resolution must be greater than zero.")
+    source = Path(source_path).expanduser().resolve()
+    suffix = source.suffix.lower()
+    if suffix not in SUPPORTED_INPUTS:
+        raise ValueError(f"Unsupported input type: {suffix or '(no extension)'}. Choose JPG, PNG, or PDF.")
+    if not source.is_file():
+        raise FileNotFoundError(f"Input document does not exist: {source}")
+
+    pages: list[DocumentPage] = []
+    if suffix == ".pdf":
+        scale = dpi / 72.0
+        with pymupdf.open(source) as pdf:
+            if pdf.is_encrypted:
+                raise ValueError("Password-protected PDFs are not supported in this MVP.")
+            if not pdf.page_count:
+                raise ValueError("The selected PDF contains no pages.")
+            for index, pdf_page in enumerate(pdf):
+                pixmap = pdf_page.get_pixmap(
+                    matrix=pymupdf.Matrix(scale, scale),
+                    colorspace=pymupdf.csRGB,
+                    alpha=False,
+                )
+                image = Image.frombytes(
+                    "RGB",
+                    (pixmap.width, pixmap.height),
+                    pixmap.samples,
+                    "raw",
+                    "RGB",
+                    pixmap.stride,
+                    1,
+                )
+                pages.append(
+                    DocumentPage(
+                        page_number=index + 1,
+                        image=image,
+                        page_size_points=(pdf_page.rect.width, pdf_page.rect.height),
+                    )
+                )
+    else:
+        with Image.open(source) as opened_image:
+            image = opened_image.convert("RGB")
+        pages.append(
+            DocumentPage(
+                page_number=1,
+                image=image,
+                page_size_points=(image.width * 0.75, image.height * 0.75),
+            )
+        )
+
+    return OCRDocument(source_path=source, pages=pages, is_pdf=suffix == ".pdf")
+
+
+def recognize_page(page: DocumentPage, inference: ImageRecognizer) -> str:
+    """Recognize only user-selected line crops; never guess page segmentation."""
+    if not page.regions:
+        raise ValueError("Select at least one text-line region on this page before running OCR.")
+    if page.recognized:
+        raise ValueError("This page already has immutable raw OCR. Use a selected-line retry instead.")
+    if any(is_page_sized_region(page, region) for region in page.regions):
+        raise ValueError("A line box covers too much of the page to be one text line. Split it into individual lines.")
+
+    predictions: list[str] = []
+    for region in page.regions:
+        # Match the selected validation baseline before recognition.
+        predictions.append(inference.predict_image(preprocess_page(_crop_region(page, region))))
+
+    for region, prediction in zip(page.regions, predictions):
+        region.raw_text = prediction
+    page.recognized = True
+    page.corrected_text = page.raw_text
+    return page.raw_text
+
+
+def retry_region(
+    page: DocumentPage,
+    region_index: int,
+    inference: ImageRecognizer,
+    method: RetryPreprocessing,
+) -> RetryResult:
+    """Retry one recognized line and append a separate result without changing raw/corrected text."""
+    if not page.recognized:
+        raise ValueError("Run the original OCR for this page before retrying a line.")
+    if not 0 <= region_index < len(page.regions):
+        raise IndexError(f"Line index {region_index} is outside the page's selected line regions.")
+    region = page.regions[region_index]
+    if is_page_sized_region(page, region):
+        raise ValueError("This region is too large to be a text line. Split it into individual lines first.")
+
+    line_image = preprocess_retry_line(_crop_region(page, region), method)
+    result = RetryResult(
+        preprocessing=method,
+        text=inference.predict_image(line_image),
+        suspicion_flags=[],
+    )
+    result.suspicion_flags = suspicion_flags(result.text)
+    region.retries.append(result)
+    return result
+
+
+def _page_text(document: OCRDocument, corrected: bool) -> list[str]:
+    return [
+        page.corrected_text if corrected else page.raw_text
+        for page in document.pages
+    ]
+
+
+def _proposed_changes(raw_text: str, corrected_text: str) -> list[dict[str, object]]:
+    raw_lines = raw_text.splitlines()
+    corrected_lines = corrected_text.splitlines()
+    changes: list[dict[str, object]] = []
+    matcher = difflib.SequenceMatcher(a=raw_lines, b=corrected_lines, autojunk=False)
+    for operation, raw_start, raw_end, corrected_start, corrected_end in matcher.get_opcodes():
+        if operation == "equal":
+            continue
+        changes.append(
+            {
+                "operation": operation,
+                "raw_lines": raw_lines[raw_start:raw_end],
+                "corrected_lines": corrected_lines[corrected_start:corrected_end],
+                "resolution": "manually_entered",
+            }
+        )
+    return changes
+
+
+def _write_docx(path: Path, pages: list[str]) -> None:
+    word_namespace = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    content_types_namespace = "http://schemas.openxmlformats.org/package/2006/content-types"
+    package_relationship_namespace = "http://schemas.openxmlformats.org/package/2006/relationships"
+    xml_namespace = "http://www.w3.org/XML/1998/namespace"
+    ET.register_namespace("w", word_namespace)
+    ET.register_namespace("", content_types_namespace)
+
+    document = ET.Element(f"{{{word_namespace}}}document")
+    body = ET.SubElement(document, f"{{{word_namespace}}}body")
+    for page_index, text in enumerate(pages):
+        if page_index:
+            page_break = ET.SubElement(body, f"{{{word_namespace}}}p")
+            run = ET.SubElement(page_break, f"{{{word_namespace}}}r")
+            ET.SubElement(run, f"{{{word_namespace}}}br", {f"{{{word_namespace}}}type": "page"})
+        for line in text.split("\n"):
+            paragraph = ET.SubElement(body, f"{{{word_namespace}}}p")
+            run = ET.SubElement(paragraph, f"{{{word_namespace}}}r")
+            text_element = ET.SubElement(run, f"{{{word_namespace}}}t", {f"{{{xml_namespace}}}space": "preserve"})
+            text_element.text = line
+    ET.SubElement(body, f"{{{word_namespace}}}sectPr")
+
+    content_types = ET.Element(f"{{{content_types_namespace}}}Types")
+    ET.SubElement(
+        content_types,
+        f"{{{content_types_namespace}}}Default",
+        {"Extension": "rels", "ContentType": "application/vnd.openxmlformats-package.relationships+xml"},
+    )
+    ET.SubElement(
+        content_types,
+        f"{{{content_types_namespace}}}Default",
+        {"Extension": "xml", "ContentType": "application/xml"},
+    )
+    ET.SubElement(
+        content_types,
+        f"{{{content_types_namespace}}}Override",
+        {
+            "PartName": "/word/document.xml",
+            "ContentType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+        },
+    )
+
+    package_relationships = ET.Element(f"{{{package_relationship_namespace}}}Relationships")
+    ET.SubElement(
+        package_relationships,
+        f"{{{package_relationship_namespace}}}Relationship",
+        {
+            "Id": "rId1",
+            "Type": "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument",
+            "Target": "word/document.xml",
+        },
+    )
+
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", ET.tostring(content_types, encoding="utf-8", xml_declaration=True))
+        archive.writestr("_rels/.rels", ET.tostring(package_relationships, encoding="utf-8", xml_declaration=True))
+        archive.writestr("word/document.xml", ET.tostring(document, encoding="utf-8", xml_declaration=True))
+
+
+def _add_searchable_text(pdf_page: pymupdf.Page, page: DocumentPage) -> None:
+    scale_x = pdf_page.rect.width / page.image.width
+    scale_y = pdf_page.rect.height / page.image.height
+    for region in page.regions:
+        text = region.raw_text
+        if not text:
+            continue
+        x0, y0, x1, y1 = region.bbox
+        font_size = max(1.0, min(12.0, (y1 - y0) * scale_y * 0.7))
+        font_width = pymupdf.get_text_length(text, fontname="helv", fontsize=1)
+        if font_width > 0:
+            font_size = min(font_size, max(1.0, ((x1 - x0) * scale_x) / font_width))
+        baseline = max(font_size, y1 * scale_y - 1)
+        pdf_page.insert_text(
+            pymupdf.Point(x0 * scale_x, baseline),
+            text,
+            fontsize=font_size,
+            fontname="helv",
+            render_mode=3,
+            overlay=True,
+        )
+
+
+def _write_searchable_pdf(path: Path, document: OCRDocument) -> None:
+    output_pdf = pymupdf.open()
+    source_pdf: pymupdf.Document | None = None
+    try:
+        if document.is_pdf:
+            source_pdf = pymupdf.open(document.source_path)
+            output_pdf.insert_pdf(source_pdf)
+        else:
+            for page in document.pages:
+                width, height = page.page_size_points
+                pdf_page = output_pdf.new_page(width=width, height=height)
+                image_buffer = io.BytesIO()
+                page.image.save(image_buffer, format="PNG")
+                pdf_page.insert_image(pdf_page.rect, stream=image_buffer.getvalue())
+
+        for index, page in enumerate(document.pages):
+            _add_searchable_text(output_pdf[index], page)
+        output_pdf.set_metadata(
+            {
+                "title": f"{document.source_path.stem} - searchable OCR",
+                "subject": "Invisible searchable layer contains raw OCR text; see corrected text export for manual edits.",
+            }
+        )
+        output_pdf.save(path, garbage=4, deflate=True)
+    finally:
+        output_pdf.close()
+        if source_pdf is not None:
+            source_pdf.close()
+
+
+def export_document(document: OCRDocument, output_parent: str | Path) -> Path:
+    """Atomically export raw/corrected text, DOCX, searchable PDF, and review JSON."""
+    pending_pages = [
+        page.page_number for page in document.pages
+        if not page.recognized or not page.regions
+    ]
+    if pending_pages:
+        page_list = ", ".join(str(number) for number in pending_pages)
+        raise ValueError(f"Run OCR on every page with selected line regions before exporting. Pending pages: {page_list}.")
+
+    parent = Path(output_parent).expanduser().resolve()
+    if not parent.is_dir():
+        raise NotADirectoryError(f"Choose an existing output folder: {parent}")
+    final_dir = parent / f"{document.source_path.stem}_ocr"
+    if final_dir.exists():
+        raise FileExistsError(f"Output folder already exists; choose a different folder to avoid overwriting: {final_dir}")
+
+    raw_pages = _page_text(document, corrected=False)
+    corrected_pages = _page_text(document, corrected=True)
+    review = {
+        "source": document.source_path.name,
+        "correction_policy": "No automatic corrections are applied. Raw OCR is preserved; corrected text contains only user edits.",
+        "ocr_instructions": document.ocr_instructions,
+        "ocr_instructions_note": "Stored as user preferences only; not passed to TrOCR and does not alter preprocessing or recognition.",
+        "uncertainty_notation": "[[?text?]]",
+        "pages": [
+            {
+                "page_number": page.page_number,
+                "raw_text": raw_text,
+                "corrected_text": corrected_text,
+                "proposed_changes": _proposed_changes(raw_text, corrected_text),
+                "uncertain_spans": UNCERTAINTY_PATTERN.findall(corrected_text),
+                "line_regions": [
+                    {
+                        "bbox": list(region.bbox),
+                        "paragraph_before": region.paragraph_before,
+                        "raw_text": region.raw_text,
+                        "raw_suspicion_flags": suspicion_flags(region.raw_text),
+                        "retry_results": [
+                            {
+                                "preprocessing": retry.preprocessing,
+                                "text": retry.text,
+                                "suspicion_flags": retry.suspicion_flags,
+                            }
+                            for retry in region.retries
+                        ],
+                    }
+                    for region in page.regions
+                ],
+            }
+            for page, raw_text, corrected_text in zip(document.pages, raw_pages, corrected_pages)
+        ],
+    }
+
+    with tempfile.TemporaryDirectory(prefix=f".{document.source_path.stem}_ocr-", dir=parent) as staging_name:
+        staging_dir = Path(staging_name)
+        (staging_dir / f"{document.source_path.stem}.raw.txt").write_text(
+            "\n\n".join(raw_pages), encoding="utf-8"
+        )
+        (staging_dir / f"{document.source_path.stem}.corrected.txt").write_text(
+            "\n\n".join(corrected_pages), encoding="utf-8"
+        )
+        _write_docx(staging_dir / f"{document.source_path.stem}.docx", corrected_pages)
+        _write_searchable_pdf(staging_dir / f"{document.source_path.stem}.searchable.pdf", document)
+        (staging_dir / f"{document.source_path.stem}.review.json").write_text(
+            json.dumps(review, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        Path(staging_name).rename(final_dir)
+    return final_dir

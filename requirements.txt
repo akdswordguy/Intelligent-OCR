@@ -1,0 +1,11 @@
+torch
+torchvision
+transformers
+accelerate
+sentencepiece
+tokenizers
+pandas
+pillow
+numpy
+tqdm
+jiwer

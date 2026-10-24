@@ -1,2 +1,45 @@
-# Intelligent-OCR
-This is an intelligent ocr, where the system takes handwritten documents as input and give the digital version of the same output. The system is intelligent as it would correct any mistakes that the user would have made while making the handwritten document. The system would check for grammar, spell and logic of what is written. 
+# Intelligent OCR
+
+Fine-tuning preparation for **TrOCR Base Stage1** on English handwritten OCR.
+
+## Current goal
+
+Fine-tune `microsoft/trocr-base-stage1` on the IAM Handwriting Dataset using writer-independent splits. The project deliberately does **not** use `microsoft/trocr-base-handwritten` for the main experiment because it has already been fine-tuned on IAM.
+
+## Dataset
+
+- 13,353 line samples, 657 writers, and 1,539 forms
+- Train: 9,350; validation: 2,078; test: 1,925
+- Splits are writer-independent: no writer belongs to more than one split.
+
+Raw IAM forms are in `data/raw/iam/archive/`; cropped line images and split CSVs are in `data/processed/`.
+
+## Historical baseline
+
+The retired `microsoft/trocr-base-handwritten` baseline obtained CER 0.0607 and WER 0.3201 on 1,925 test samples. This is historical context only, not the independent Stage1 experiment.
+
+## Current project status (2026-10-24)
+
+Target: CER < 10% and WER < 10% on full validation (2,078 lines). Roadmap:
+[docs/IMPROVEMENT_PLAN.md](docs/IMPROVEMENT_PLAN.md).
+
+- Dataset preparation, audit and writer-independent split: complete
+- Dataset loader and Stage1 model selection: complete
+- First fine-tune (old recipe: lr 5e-5, 3 epochs): done; checkpoints in
+  `outputs/checkpoints/{best_model,latest_checkpoint}`
+- Full validation, `best_model`, beam4 + repetition penalty 1.15:
+  CER 44.7%, WER 53.1%, 23.8% empty outputs (a `<s>`-loop decoding bug)
+- 32-line probe with `no_repeat_ngram_size=3`: CER 8.2%, WER 12.8%
+- MVP review app for pages and PDFs: see [docs/MVP.md](docs/MVP.md)
+- Phase 0 (hygiene): done. Next: Phase 1, fixing decoding on the existing checkpoints.
+
+## Validate the loader
+
+From the project root, run:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
+.\.venv\Scripts\python.exe scripts\audit_dataset.py
+```
+
+The audit re-checks all data paths and split integrity.
