@@ -3,7 +3,8 @@
 Handwritten-line OCR: fine-tune `microsoft/trocr-base-stage1` on IAM
 using writer-independent splits, plus a Tkinter review app for pages and
 PDFs. **Roadmap: `docs/IMPROVEMENT_PLAN.md` (accuracy) and
-`docs/INTELLIGENT_REVIEW_SPEC.md` (line detection + Word-style review). Read both first.**
+`docs/INTELLIGENT_REVIEW_SPEC.md` (line detection + Word-style review), and
+`docs/PRODUCT_PLAN.md` (zero-budget on-device product). Read them first.**
 Target: CER < 10% and WER < 10% on full validation, then one final test run.
 
 ## Environment (Windows)

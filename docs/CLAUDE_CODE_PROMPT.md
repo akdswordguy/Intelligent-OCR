@@ -74,3 +74,27 @@ to show me (a screenshot or debug image, plus numbers) after each step
 before moving on.
 
 ---
+
+---
+
+# Prompt 3: product track (zero-budget, on-device web app)
+
+Use this after the current work (B3 editor, Phase 2 training) is done:
+
+---
+
+Read CLAUDE.md and docs/PRODUCT_PLAN.md. We're turning this into a free,
+open-source, on-device web app (no server). Start with Stage 1:
+1. Export best_model (and the Phase 2 model when it exists) to ONNX. Make
+   fp32, fp16 and int8 versions, check that their outputs match PyTorch on 50
+   validation lines, and report size, CPU speed per line and CER/WER for each.
+2. Fine-tune microsoft/trocr-small-stage1 on IAM with the same Phase 2 recipe
+   (tell me the download size first). Then propose a distillation step from
+   the base model. Compare small vs base on size, speed and CER/WER.
+3. Build a minimal browser proof of concept in web/: load one line image,
+   run our ONNX model with transformers.js or onnxruntime-web (WebGPU, WASM
+   fallback), and show the text. Check that it matches Python on the same 20
+   lines. Serve it locally first; we'll publish to GitHub Pages later.
+Keep the Python code as the reference. Ask before downloads and long GPU jobs.
+
+---
