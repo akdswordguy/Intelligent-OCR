@@ -1,0 +1,149 @@
+# Spec: better line detection + Word-style intelligent review
+
+Written 2026-10-24. Two product tracks that run alongside the accuracy plan
+(`docs/IMPROVEMENT_PLAN.md`). Goal: the user opens a handwritten page, lines
+are found automatically, and the user sees an **auto-corrected text with every
+change and every doubtful word highlighted**. The user can accept, reject or
+edit each one, like spelling and grammar review in Microsoft Word.
+
+Guiding rule: **the app never silently changes what the model read.** Raw OCR
+stays immutable. Every correction is visible, explained and reversible, and
+the review record keeps it.
+
+---
+
+## Track A: line detection v2
+
+### Problem (observed 2026-10-24 on a real letter)
+- Tightly spaced paragraph lines have no fully white row between them, so the
+  row-projection method merges five lines into one band.
+- `detect_text_lines` silently drops any band taller than 18% of the page.
+- Confidence starts at 0.92 and only falls for *kept* odd boxes, so the page
+  scored 92% while most of its text was missing.
+- Baseline on IAM test pages (`outputs/evaluation/line_detection_test.json`):
+  recall 23.7%, precision 48.2%.
+
+### Design (heuristic v2, no model download)
+1. **Adaptive binarization:** Sauvola (`skimage.filters.threshold_sauvola`, or
+   a numpy implementation) instead of the fixed `< 190` threshold, so phone
+   photos with shadows and grey paper work. Keep a fixed-threshold fallback
+   for clean scans.
+2. **Horizontal-only smearing (RLSA):** close short horizontal white runs
+   (about 2–4% of page width) so each line's words join into one blob. **No
+   vertical dilation**: it merges descenders into the line below.
+3. **Split tall bands, never drop them:** for any band taller than about 1.6×
+   the median line height, smooth its row profile and cut at the valleys
+   (local minima) spaced about one line height apart. Stretch goal: replace
+   straight cuts with a minimum-ink path between lines (seam carving), so
+   descenders aren't sliced.
+4. **Honest confidence:** confidence = fraction of page ink covered by the
+   accepted boxes, reduced for suspicious shapes. Ink left outside all boxes
+   means low confidence, and the user gets "please check / draw manually".
+5. **Per-line crop fixes before OCR:** pad very short crops (e.g. a single
+   word) with white to a line-like aspect ratio (≥ 4:1) to stop repeats like
+   "John John". Trim neighbour-line ink by cropping to the line's own blob,
+   not just its rectangle.
+
+### Measurement
+- Use `scripts/evaluate_line_detection.py` on pages whose lines are in the
+  **validation** split (add a `--split validation` option; the current
+  default uses test pages, which must stay sealed for OCR decisions).
+- Keep the user's sample letter(s) in `data/user_samples/` (gitignored) as a
+  qualitative regression check.
+- **Gate:** recall ≥ 85% and precision ≥ 85% at IoU 0.5 on validation pages.
+  If the heuristic stalls below that, move to Track A-2.
+
+### Track A-2 (if needed): trained detector
+Options, in order of effort: Kraken baseline segmenter, Surya line
+detection, docTR / PaddleOCR text detection, or a small YOLO segmentation
+model fine-tuned on IAM line boxes from the training-split pages. Compare
+all of them with the same evaluator. Say how large any download is before
+downloading.
+
+---
+
+## Track B: intelligent review (confidence, auto-correct, highlights)
+
+### B1. Per-word confidence from the OCR model
+- In `TrOCRInference`, generate with `output_scores=True,
+  return_dict_in_generate=True` and use `model.compute_transition_scores(...)`
+  (with `beam_indices` for beam search) to get each token's log-probability.
+- Merge subword tokens into words: word confidence = minimum (or mean)
+  token probability in the word.
+- Also keep the top-k beam hypotheses (`num_return_sequences` = 5). Words where
+  the beams disagree are doubtful, and the alternatives become suggestions.
+- Output per line: `[{word, confidence, alternatives[], char_span}]`.
+
+### B2. Auto-correct engine (suggest, never force)
+Run in this order. Each step only proposes a change when the evidence is strong:
+1. **Beam alternatives:** if another beam's word is far more plausible in
+   context, propose it.
+2. **Dictionary check:** flag words not in an English word list
+   (symspellpy or pyspellchecker frequency dictionary) and propose the
+   nearest dictionary words (edit distance ≤ 2), ranked by OCR confidence +
+   word frequency.
+3. **Context language model:** rescore the candidate sentence variants with
+   a small LM (KenLM n-gram, or distilgpt2) and keep the best.
+   **Leakage rule:** never build the LM or lexicon from the LOB corpus or from
+   IAM validation/test text.
+4. **Protect what's likely right:** don't change high-confidence words,
+   capitalised words that look like names, numbers, or words in the user
+   dictionary. Preserve the original's capitalisation and punctuation.
+5. **User dictionary:** "Add to dictionary" stores words (names like Sarah,
+   Michael) in `user_dictionary.txt`; they're never corrected again.
+6. **Optional LLM correction:** off by default. A 2025 benchmark (arXiv
+   2503.15195) found LLM post-correction made several models worse.
+
+**Must be proven on data:** add an evaluator mode that reports CER/WER for
+raw vs auto-corrected text on validation. Auto-correct is on by default only
+if it lowers WER without raising CER. Report how often it changes a correct
+word into a wrong one (harmful edits).
+
+### B3. Review interface (Tkinter, like Word)
+Replace the plain "Corrected text" box with a review editor:
+- **Three layers:** raw OCR (read-only), suggested text (auto-corrected,
+  highlighted), final text (what the user accepts or edits). Raw and
+  suggested can be toggled; final is the main view.
+- **Highlights** (Tk `Text` tags):
+  - green underline = auto-corrected word (tooltip: "was 'Scarborough', changed because…");
+  - yellow background = low-confidence word, left unchanged;
+  - red wavy-style underline = not in dictionary, no confident fix;
+  - grey = user-edited word.
+- **Click a highlighted word** to get a menu (like Word's right-click):
+  suggestions (beam alternatives + dictionary), *Keep original*, *Edit…*,
+  *Add to dictionary*, *Ignore*.
+- **Linked image:** clicking a word or line highlights its box on the page
+  and shows a zoomed crop of that line above the editor, so the user can
+  compare it with the handwriting.
+- **Toolbar:** *Next issue* / *Previous issue* (keyboard F8 / Shift+F8),
+  *Accept all suggestions*, *Reject all suggestions*, and an issue counter
+  ("5 suggestions, 3 doubtful words").
+- The user can still type anywhere. Typed edits are tracked as user edits.
+
+### B4. Data model and export
+- Per line: raw text, tokens with confidence, suggestions (original,
+  proposed, reason, source, confidence), and the user's decision (accepted /
+  rejected / edited / ignored).
+- **Review JSON:** everything above, so every change is auditable.
+- **TXT:** raw and final.
+- **DOCX:** final text. Optionally, a "review copy" that keeps highlights for
+  changed and doubtful words.
+- **Searchable PDF:** currently uses raw OCR. Decision needed: use the
+  user-accepted final text at the same line positions (recommended, since
+  it's what the user approved), and keep raw in the JSON.
+
+### B5. Learning from the user (later)
+Save each user-corrected line (crop image + final text) to
+`data/user_corrections/` (gitignored, never mixed into IAM splits). With
+enough samples, fine-tune a small adapter (LoRA) on the user's own handwriting
+and measure it on a held-out part of their corrections.
+
+---
+
+## Build order
+1. A1–A5 heuristic line detection v2 + validation-page evaluation.
+2. B1 per-word confidence (backend + tests), shown as yellow highlights only.
+3. B3 review editor with highlights, click menu, linked image crop.
+4. B2 auto-correct engine behind a toggle + the raw vs corrected evaluator.
+5. B4 export changes. B5 later.
+Each step: unit tests, a short demo on the user's sample letter, commit.

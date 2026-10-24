@@ -40,3 +40,37 @@ next option would cost.
 - Use plan mode (Shift+Tab) for bigger changes such as the train.py rewrite.
 - For long runs, start them yourself in a separate terminal and paste the
   final summary.json back, so a closed Claude Code session never kills training.
+
+
+---
+
+# Prompt 2: line detection v2 + intelligent review
+
+Paste when you want to work on the product track:
+
+---
+
+Read CLAUDE.md and docs/INTELLIGENT_REVIEW_SPEC.md. First commit the
+uncommitted app-decoder changes (run the full test suite, review the diff).
+Then build the spec in its build order, one step at a time:
+
+1. Track A, line detection v2: Sauvola binarization, horizontal-only
+   smearing, splitting tall bands at projection valleys instead of dropping
+   them, ink-coverage confidence, and padding very short crops. Add
+   `--split validation` to scripts/evaluate_line_detection.py and report
+   recall/precision on validation pages before and after. I'll put my sample
+   letter in data/user_samples/. Show me the boxes on it (save a debug PNG).
+2. B1: per-word confidence from beam scores plus top-5 alternatives in
+   TrOCRInference, with unit tests.
+3. B3: the Word-style review editor in the Tkinter app: highlights,
+   click-for-suggestions menu, linked line crop, next/previous issue, accept
+   or reject all.
+4. B2: the auto-correct engine behind a toggle, plus an evaluator mode
+   comparing raw vs corrected CER/WER (and harmful edits) on validation.
+   Tell me before downloading any dictionary or language model, and how big it is.
+
+Keep raw OCR immutable, keep every change visible and reversible, and stop
+to show me (a screenshot or debug image, plus numbers) after each step
+before moving on.
+
+---

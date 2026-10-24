@@ -52,6 +52,22 @@ The searchable PDF uses the raw OCR line text at its selected page coordinates.
 Corrected text and the edit/uncertainty record are exported separately; editing
 text does not silently move PDF text to a guessed location.
 
+## Decoder and quick one-line test
+
+The app decodes with a named preset from `src/config.py` (default:
+`APP_DEFAULT_DECODER`, provisional until the Phase 1 full-validation run).
+This avoids the `<s>`-loop that made about a quarter of lines come back empty.
+Switch presets with the **Decoder** drop-down in the toolbar; the choice
+applies to the next OCR run or line retry. Start with a specific preset:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_ocr_app.py --decoder beam4_penalty_norepeat3
+```
+
+**Read whole image as one line** runs OCR on the entire opened image as a single
+line, for testing a photo or scan already cropped to one line of handwriting.
+The result opens in a separate window. It is not stored on the page and is not exported.
+
 ## Manual verification commands
 
 Run these yourself from the project root when ready:

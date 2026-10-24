@@ -10,7 +10,7 @@ import tempfile
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 import xml.etree.ElementTree as ET
 
 import pymupdf
@@ -30,6 +30,21 @@ class ImageRecognizer(Protocol):
     """Small interface shared by TrOCR and lightweight test doubles."""
 
     def predict_image(self, image: Image.Image) -> str: ...
+
+
+class PresetRecognizer:
+    """Apply one named decoder preset to every call of an inference backend.
+
+    ``backend.predict_image(image, **options)`` must accept the keyword options
+    from ``src.config.DECODERS`` (as ``TrOCRInference`` does).
+    """
+
+    def __init__(self, backend: Any, options: dict[str, object]) -> None:
+        self.backend = backend
+        self.options = dict(options)
+
+    def predict_image(self, image: Image.Image) -> str:
+        return self.backend.predict_image(image, **self.options)
 
 
 @dataclass

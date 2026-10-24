@@ -13,16 +13,19 @@ from src.application.mvp_pipeline import (
     DocumentPage,
     LineRegion,
     OCRDocument,
+    PresetRecognizer,
     RetryPreprocessing,
     apply_detected_lines,
     detect_page_lines,
     export_document,
     is_page_sized_region,
     load_document,
+    preprocess_page,
     recognize_page,
     retry_region,
     suspicion_flags,
 )
+from src.config import APP_DECODER_CHOICES, APP_DEFAULT_DECODER, DECODERS
 from src.inference.trocr_inference import TrOCRInference
 
 
@@ -38,8 +41,15 @@ class OCRReviewApp:
         root: tk.Tk,
         initial_image: str | None = None,
         checkpoint_path: str | Path = CHECKPOINT_PATH,
+        decoder_name: str = APP_DEFAULT_DECODER,
     ) -> None:
+        if decoder_name not in DECODERS:
+            raise ValueError(f"Unknown decoder preset: {decoder_name}")
         self.root = root
+        self.decoder_choices = list(APP_DECODER_CHOICES)
+        if decoder_name not in self.decoder_choices:
+            self.decoder_choices.insert(0, decoder_name)
+        self.decoder_name = tk.StringVar(value=decoder_name)
         self.root.title("Intelligent OCR - Handwritten Document Review")
         self.root.geometry("1440x900")
         self.document: OCRDocument | None = None
@@ -72,6 +82,15 @@ class OCRReviewApp:
         ttk.Button(toolbar, text="Clear page boxes", command=self._clear_regions).pack(side=tk.LEFT, padx=(4, 0))
         ttk.Button(toolbar, text="Auto-detect lines and run OCR", command=self._auto_detect_and_run).pack(side=tk.LEFT, padx=(12, 0))
         ttk.Button(toolbar, text="Run OCR on page", command=self._run_page_ocr).pack(side=tk.LEFT, padx=(12, 0))
+        ttk.Button(toolbar, text="Read whole image as one line", command=self._read_whole_image_as_line).pack(side=tk.LEFT, padx=(4, 0))
+        ttk.Label(toolbar, text="Decoder:").pack(side=tk.LEFT, padx=(12, 2))
+        ttk.Combobox(
+            toolbar,
+            textvariable=self.decoder_name,
+            values=self.decoder_choices,
+            state="readonly",
+            width=38,
+        ).pack(side=tk.LEFT)
         ttk.Button(toolbar, text="Export document", command=self._export).pack(side=tk.RIGHT)
 
         self.status = tk.StringVar(value="Open an image or PDF, then auto-detect lines or draw boxes manually.")
@@ -498,20 +517,14 @@ class OCRReviewApp:
         if not page.regions:
             messagebox.showerror("No line boxes", "Draw one box around each text line before running OCR.")
             return
-        if not (self.checkpoint_path / "config.json").is_file():
-            messagebox.showerror(
-                "TrOCR checkpoint not found",
-                f"Expected a local TrOCR checkpoint here:\n{self.checkpoint_path}",
-            )
+        if not self._ensure_inference():
             return
 
         self.root.configure(cursor="watch")
         self.root.update_idletasks()
         start = time.perf_counter()
         try:
-            if self.inference is None:
-                self.inference = TrOCRInference(self.checkpoint_path, local_files_only=True)
-            recognize_page(page, self.inference)
+            recognize_page(page, self._recognizer())
         except (ImportError, OSError, RuntimeError, ValueError) as error:
             messagebox.showerror("OCR failed", str(error))
             return
@@ -523,8 +536,77 @@ class OCRReviewApp:
         flagged_lines = sum(bool(suspicion_flags(region.raw_text)) for region in page.regions)
         self.status.set(
             f"Page {page.page_number}: {len(page.regions)} lines, "
-            f"{elapsed:.1f}s on {self.inference.device}; {flagged_lines} line(s) flagged for review."
+            f"{elapsed:.1f}s on {self.inference.device} with {self.decoder_name.get()}; "
+            f"{flagged_lines} line(s) flagged for review."
         )
+
+    def _ensure_inference(self) -> bool:
+        """Load the local checkpoint once; report a missing checkpoint or load error."""
+        if self.inference is not None:
+            return True
+        if not (self.checkpoint_path / "config.json").is_file():
+            messagebox.showerror(
+                "TrOCR checkpoint not found",
+                f"Expected a local TrOCR checkpoint here:\n{self.checkpoint_path}",
+            )
+            return False
+        self.root.configure(cursor="watch")
+        self.root.update_idletasks()
+        try:
+            self.inference = TrOCRInference(self.checkpoint_path, local_files_only=True)
+        except (ImportError, OSError, RuntimeError, ValueError) as error:
+            messagebox.showerror("Could not load the OCR model", str(error))
+            return False
+        finally:
+            self.root.configure(cursor="")
+        return True
+
+    def _recognizer(self) -> PresetRecognizer:
+        """Bind the loaded model to the decoder currently selected in the toolbar."""
+        return PresetRecognizer(self.inference, DECODERS[self.decoder_name.get()])
+
+    def _read_whole_image_as_line(self) -> None:
+        """Quick test: treat the whole current page image as one text line."""
+        page = self._current_page
+        if page is None:
+            messagebox.showinfo("No document", "Open a JPG, PNG, or PDF first.")
+            return
+        if not self._ensure_inference():
+            return
+        self.root.configure(cursor="watch")
+        self.root.update_idletasks()
+        start = time.perf_counter()
+        try:
+            text = self._recognizer().predict_image(preprocess_page(page.image))
+        except (ImportError, OSError, RuntimeError, ValueError) as error:
+            messagebox.showerror("OCR failed", str(error))
+            return
+        finally:
+            self.root.configure(cursor="")
+        elapsed = time.perf_counter() - start
+        note = ""
+        if page.image.width < page.image.height * 2:
+            note = (
+                "This image is not wide like a single text line. The model reads one line "
+                "at a time, so crop to one line or use line boxes for full pages.\n\n"
+            )
+        self._show_quick_result(
+            f"Whole image as one line — {self.decoder_name.get()} — {elapsed:.1f}s on {self.inference.device}",
+            note + (text or "(empty output)"),
+        )
+        self.status.set(
+            "Quick one-line read complete. It is not stored on the page and is not exported."
+        )
+
+    def _show_quick_result(self, title: str, body: str) -> None:
+        window = tk.Toplevel(self.root)
+        window.title("Quick OCR result")
+        window.geometry("760x220")
+        ttk.Label(window, text=title, padding=(10, 8)).pack(anchor=tk.W)
+        text = tk.Text(window, height=6, wrap=tk.WORD, font=("Segoe UI", 13))
+        text.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 10))
+        text.insert("1.0", body)
+        ttk.Button(window, text="Close", command=window.destroy).pack(pady=(0, 10))
 
     def _retry_selected(self, method: RetryPreprocessing) -> None:
         page = self._current_page
@@ -543,7 +625,7 @@ class OCRReviewApp:
         self.root.update_idletasks()
         start = time.perf_counter()
         try:
-            result = retry_region(page, index, self.inference, method)
+            result = retry_region(page, index, self._recognizer(), method)
         except (ImportError, OSError, RuntimeError, ValueError, IndexError) as error:
             messagebox.showerror("OCR retry failed", str(error))
             return

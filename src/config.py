@@ -59,3 +59,17 @@ for _bos_prefix, _tag in ((False, "suppress"), (True, "bos_suppress")):
                 suppress_special=True,
                 bos_prefix=_bos_prefix,
             )
+
+
+# Decoders offered in the desktop review app (scripts/run_ocr_app.py).
+# The default is provisional: it was best on the 32-line smoke test for the
+# current best_model. Replace it with the full-validation winner of Phase 1
+# Run A. The *_bos_suppress presets match checkpoints trained with labels that
+# start with <s>; re-check the default after the Phase 2 retrain.
+APP_DECODER_CHOICES: tuple[str, ...] = (
+    "beam5_penalty_norepeat3_bos_suppress",
+    "beam4_penalty_norepeat3_bos_suppress",
+    "beam4_penalty_norepeat3",
+    "beam4_penalty",
+)
+APP_DEFAULT_DECODER = APP_DECODER_CHOICES[0]
