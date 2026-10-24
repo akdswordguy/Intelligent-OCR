@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 
 import pymupdf
 from PIL import Image, ImageFilter, ImageOps
-from src.inference.line_detection import LineDetection, detect_text_lines
+from src.inference.line_detection import LineDetection, detect_text_lines, pad_to_line_aspect
 
 
 SUPPORTED_INPUTS = {".jpg", ".jpeg", ".png", ".pdf"}
@@ -115,7 +115,10 @@ def preprocess_retry_line(image: Image.Image, method: RetryPreprocessing) -> Ima
 
 
 def _crop_region(page: DocumentPage, region: LineRegion) -> Image.Image:
-    """Crop RGB page pixels with modest scale-aware padding, matching IAM crop preparation."""
+    """Crop RGB page pixels with modest scale-aware padding, matching IAM crop preparation.
+
+    Short crops are padded with white to at least a 4:1 aspect ratio.
+    """
     x0, y0, x1, y1 = region.bbox
     if x1 <= x0 or y1 <= y0:
         raise ValueError("A line box has invalid coordinates. Correct the box before OCR.")
@@ -128,7 +131,7 @@ def _crop_region(page: DocumentPage, region: LineRegion) -> Image.Image:
         min(page.image.width, x1 + pad_x),
         min(page.image.height, y1 + pad_y),
     )
-    return page.image.convert("RGB").crop(crop_box)
+    return pad_to_line_aspect(page.image.convert("RGB").crop(crop_box))
 
 
 def suspicion_flags(text: str) -> list[str]:

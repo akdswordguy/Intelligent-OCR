@@ -69,8 +69,8 @@ def _unrotate_box(box: tuple[int, int, int, int], angle: float, source_size: tup
     )
 
 
-def detect_text_lines(image: Image.Image) -> LineDetection:
-    """Estimate line boxes in top-to-bottom reading order using ink projections."""
+def detect_text_lines_v1(image: Image.Image) -> LineDetection:
+    """Original fixed-threshold detector, kept only for before/after measurement."""
     gray = ImageOps.autocontrast(ImageOps.grayscale(image))
     # A small blur suppresses isolated scan noise without erasing normal pen strokes.
     gray = gray.filter(ImageFilter.GaussianBlur(radius=0.6))
@@ -156,3 +156,297 @@ def detect_text_lines(image: Image.Image) -> LineDetection:
     else:
         message = f"Detected {len(boxes)} line(s) in top-to-bottom order. Review the boxes before OCR."
     return LineDetection(original_boxes, paragraph_breaks, confidence, message)
+
+
+# --- Detector v2 -------------------------------------------------------------
+# Adaptive binarization, ruled-line removal, horizontal-only smearing and
+# valley splitting of merged bands. Pure numpy; no model is loaded.
+
+WORK_LONG_SIDE = 1800
+SAUVOLA_K = 0.2
+SAUVOLA_R = 128.0
+FIXED_THRESHOLD = 190
+SPLIT_FACTOR = 1.6
+LOW_COVERAGE = 0.9
+# Rows with less smeared ink than this fraction of the band peak are trimmed;
+# low enough to keep thin descenders and ascenders inside the box.
+ROW_TRIM_FRACTION = 0.03
+
+
+def _odd(value: float, minimum: int = 3) -> int:
+    rounded = max(minimum, int(round(value)))
+    return rounded if rounded % 2 else rounded + 1
+
+
+def sauvola_ink(gray: np.ndarray, window: int, k: float = SAUVOLA_K, r: float = SAUVOLA_R) -> np.ndarray:
+    """Return an ink mask using Sauvola's local threshold, via integral images."""
+    values = gray.astype(np.float64)
+    pad = window // 2
+    padded = np.pad(values, pad, mode="edge")
+    integral = np.pad(padded.cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+    integral_sq = np.pad(np.square(padded).cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+    height, width = values.shape
+
+    def window_sum(table: np.ndarray) -> np.ndarray:
+        return (
+            table[window:window + height, window:window + width]
+            - table[:height, window:window + width]
+            - table[window:window + height, :width]
+            + table[:height, :width]
+        )
+
+    count = window * window
+    mean = window_sum(integral) / count
+    std = np.sqrt(np.maximum(window_sum(integral_sq) / count - np.square(mean), 0.0))
+    return values < mean * (1 + k * (std / r - 1))
+
+
+def remove_long_runs(ink: np.ndarray, max_run: int, axis: int) -> np.ndarray:
+    """Erase straight ink runs longer than ``max_run`` (ruled lines, page borders)."""
+    mask = ink if axis == 1 else ink.T
+    padded = np.pad(mask, ((0, 0), (1, 1))).astype(np.int8)
+    edges = np.diff(padded, axis=1)
+    start_rows, start_cols = np.nonzero(edges == 1)
+    _end_rows, end_cols = np.nonzero(edges == -1)
+    cleaned = mask.copy()
+    for row, start, end in zip(start_rows, start_cols, end_cols):
+        if end - start > max_run:
+            cleaned[row, start:end] = False
+    return cleaned if axis == 1 else cleaned.T
+
+
+def smear_rows(ink: np.ndarray, gap: int) -> np.ndarray:
+    """Horizontal run-length smoothing: fill white runs of at most ``gap`` pixels between ink."""
+    width = ink.shape[1]
+    columns = np.arange(width)
+    previous = np.maximum.accumulate(np.where(ink, columns, -width - gap - 1), axis=1)
+    following = np.minimum.accumulate(np.where(ink, columns, 2 * width + gap + 1)[:, ::-1], axis=1)[:, ::-1]
+    return ink | ((following - previous) <= gap + 1)
+
+
+def _smooth(profile: np.ndarray, window: int) -> np.ndarray:
+    if window <= 1:
+        return profile.astype(np.float64)
+    kernel = np.ones(window) / window
+    return np.convolve(profile.astype(np.float64), kernel, mode="same")
+
+
+def _runs(active: np.ndarray) -> list[tuple[int, int]]:
+    padded = np.pad(active.astype(np.int8), 1)
+    edges = np.diff(padded)
+    return list(zip(np.flatnonzero(edges == 1).tolist(), np.flatnonzero(edges == -1).tolist()))
+
+
+def _estimate_skew_from_ink(ink: np.ndarray) -> float:
+    """Small page skew (whole degrees, within 6) that maximizes the horizontal ink projection."""
+    mask = Image.fromarray(ink.astype(np.uint8) * 255)
+    mask.thumbnail((540, 540), Image.Resampling.BOX)
+    sample = np.asarray(mask) > 40
+    if sample.sum() < 50:
+        return 0.0
+
+    def projection_score(angle: float) -> float:
+        rotated = Image.fromarray(sample.astype(np.uint8) * 255).rotate(
+            angle, resample=Image.Resampling.NEAREST, expand=True, fillcolor=0
+        )
+        counts = (np.asarray(rotated) > 127).sum(axis=1).astype(np.float64)
+        return float(np.square(counts).sum())
+
+    baseline = projection_score(0.0)
+    best_score, best_angle = max((projection_score(float(angle)), float(angle)) for angle in range(-6, 7) if angle)
+    return best_angle if best_score > baseline * 1.01 else 0.0
+
+
+def estimate_line_pitch(profile: np.ndarray, fallback: float) -> float:
+    """Line spacing from the first autocorrelation peak after its first negative lag."""
+    centered = profile.astype(np.float64) - profile.mean()
+    if not np.any(centered):
+        return fallback
+    correlation = np.correlate(centered, centered, mode="full")[len(centered) - 1:]
+    max_lag = max(8, int(len(profile) * 0.25))
+    negative = np.flatnonzero(correlation[1:max_lag] < 0)
+    if not negative.size:
+        return fallback
+    first = int(negative[0]) + 1
+    window = correlation[first:max_lag]
+    if window.size < 3:
+        return fallback
+    peak = first + int(np.argmax(window))
+    if correlation[peak] <= 0.05 * correlation[0] or peak >= max_lag - 1:
+        return fallback
+    return float(peak)
+
+
+def split_band(profile: np.ndarray, top: int, bottom: int, pitch: float) -> list[tuple[int, int]]:
+    """Cut a band taller than ``SPLIT_FACTOR`` pitches at profile valleys near the expected line spacing."""
+    height = bottom - top
+    if height <= pitch * SPLIT_FACTOR:
+        return [(top, bottom)]
+    count = max(2, int(round(height / pitch)))
+    reach = max(1, int(pitch * 0.4))
+    cuts: list[int] = []
+    for index in range(1, count):
+        expected = top + int(round(index * height / count))
+        low = max(top + 1, expected - reach, (cuts[-1] + 1) if cuts else top + 1)
+        high = min(bottom - 1, expected + reach)
+        if high <= low:
+            continue
+        cuts.append(low + int(np.argmin(profile[low:high])))
+    edges = [top, *cuts, bottom]
+    return [(edges[i], edges[i + 1]) for i in range(len(edges) - 1) if edges[i + 1] > edges[i]]
+
+
+def _line_box(smeared: np.ndarray, profile: np.ndarray, top: int, bottom: int, pitch: float) -> tuple[int, int, int, int] | None:
+    band_profile = profile[top:bottom]
+    peak = float(band_profile.max()) if band_profile.size else 0.0
+    if peak <= 0:
+        return None
+    rows = np.flatnonzero(band_profile >= peak * ROW_TRIM_FRACTION)
+    y0, y1 = top + int(rows[0]), top + int(rows[-1]) + 1
+    segment = smeared[y0:y1]
+    columns = segment.sum(axis=0)
+    total = float(columns.sum())
+    keep = [
+        (start, end) for start, end in _runs(columns > 0)
+        if columns[start:end].sum() >= total * 0.01 or end - start >= pitch * 0.5
+    ]
+    if not keep:
+        return None
+    x0, x1 = keep[0][0], keep[-1][1]
+    pad_y = max(2, int(round(pitch * 0.12)))
+    pad_x = max(3, int(round((x1 - x0) * 0.008)))
+    height, width = smeared.shape
+    return (max(0, x0 - pad_x), max(0, y0 - pad_y), min(width, x1 + pad_x), min(height, y1 + pad_y))
+
+
+def ink_coverage(ink: np.ndarray, boxes: list[tuple[int, int, int, int]]) -> float:
+    """Fraction of ink pixels inside at least one box; the basis of detector confidence."""
+    total = int(ink.sum())
+    if not total:
+        return 0.0
+    covered = np.zeros_like(ink)
+    for x0, y0, x1, y1 in boxes:
+        covered[y0:y1, x0:x1] = True
+    return float((ink & covered).sum()) / total
+
+
+def detect_text_lines(image: Image.Image, binarization: str = "sauvola") -> LineDetection:
+    """Estimate line boxes in top-to-bottom reading order (detector v2).
+
+    ``binarization`` is ``"sauvola"`` (adaptive, for photos and grey paper) or
+    ``"fixed"`` (a global threshold for clean scans).
+    """
+    if binarization not in ("sauvola", "fixed"):
+        raise ValueError(f"Unknown binarization: {binarization}")
+    gray = ImageOps.autocontrast(ImageOps.grayscale(image))
+    original_size = gray.size
+    scale = min(1.0, WORK_LONG_SIDE / max(original_size))
+    if scale < 1.0:
+        gray = gray.resize((max(1, round(gray.width * scale)), max(1, round(gray.height * scale))), Image.Resampling.LANCZOS)
+    work_size = gray.size
+    pixels = np.asarray(gray, dtype=np.uint8)
+    if min(pixels.shape) < 20:
+        return LineDetection([], set(), 0.0, "The page image is too small to detect text lines.")
+
+    if binarization == "sauvola":
+        ink = sauvola_ink(pixels, _odd(max(15, max(pixels.shape) * 0.02)))
+    else:
+        ink = pixels < FIXED_THRESHOLD
+    # Deskew the ink mask itself: rotating the grey page with a white fill would
+    # create artificial edges that adaptive binarization reads as ink.
+    skew_angle = _estimate_skew_from_ink(ink)
+    if skew_angle:
+        mask = Image.fromarray(ink.astype(np.uint8) * 255)
+        ink = np.asarray(mask.rotate(skew_angle, resample=Image.Resampling.NEAREST, expand=True, fillcolor=0)) > 127
+    rotated_size = (ink.shape[1], ink.shape[0])
+    height, width = ink.shape
+    ink = remove_long_runs(ink, int(width * 0.3), axis=1)
+    ink = remove_long_runs(ink, int(height * 0.3), axis=0)
+    total_ink = int(ink.sum())
+    if total_ink < max(20, width * height * 0.0002):
+        return LineDetection([], set(), 0.0, "No text-like ink was found. Check the scan or draw the line boxes manually.")
+
+    smeared = smear_rows(ink, max(3, int(width * 0.02)))
+    raw_profile = smeared.sum(axis=1)
+    reference = float(np.percentile(raw_profile[raw_profile > 0], 95)) if np.any(raw_profile > 0) else 0.0
+    raw_bands = [(a, b) for a, b in _runs(raw_profile > reference * 0.02) if b - a >= 3]
+    if not raw_bands:
+        return LineDetection([], set(), 0.0, "Ink was found, but no plausible line shapes were detected. Draw the line boxes manually.")
+    fallback_pitch = 2.0 * float(np.median([b - a for a, b in raw_bands]))
+    pitch = estimate_line_pitch(raw_profile, fallback_pitch)
+    profile = _smooth(raw_profile, _odd(pitch * 0.25, 1))
+    bands = [(a, b) for a, b in _runs(profile > reference * 0.05) if b - a >= 3]
+
+    line_bands: list[tuple[int, int]] = []
+    for top, bottom in bands:
+        line_bands.extend(split_band(profile, top, bottom, pitch))
+    band_ink = [int(ink[top:bottom].sum()) for top, bottom in line_bands]
+    median_ink = float(np.median(band_ink)) if band_ink else 0.0
+    boxes: list[tuple[int, int, int, int]] = []
+    for (top, bottom), amount in zip(line_bands, band_ink):
+        if amount < median_ink * 0.03:
+            continue
+        box = _line_box(smeared, raw_profile, top, bottom, pitch)
+        if box is not None and box[2] - box[0] >= max(8, pitch * 0.3):
+            boxes.append(box)
+    if not boxes:
+        return LineDetection([], set(), 0.0, "Ink was found, but no plausible line shapes were detected. Draw the line boxes manually.")
+
+    coverage = ink_coverage(ink, boxes)
+
+    heights = [y1 - y0 for _, y0, _, y1 in boxes]
+    median_height = float(np.median(heights))
+    gaps = [max(0, boxes[i + 1][1] - boxes[i][3]) for i in range(len(boxes) - 1)]
+    paragraph_breaks = {i + 1 for i, gap in enumerate(gaps) if gap >= max(24 * scale, median_height * 2.5)}
+    suspicious = [
+        box for box in boxes
+        if (box[3] - box[1]) > median_height * 2.4
+        or (box[2] - box[0]) / max(1, box[3] - box[1]) < 1.3
+    ]
+    confidence = max(0.0, min(1.0, coverage * (1 - 0.3 * len(suspicious) / len(boxes))))
+
+    inverse = 1.0 / scale
+    original_boxes = []
+    for box in boxes:
+        x0, y0, x1, y1 = _unrotate_box(box, skew_angle, work_size, rotated_size)
+        original_boxes.append((
+            max(0, int(x0 * inverse)), max(0, int(y0 * inverse)),
+            min(original_size[0], int(np.ceil(x1 * inverse))), min(original_size[1], int(np.ceil(y1 * inverse))),
+        ))
+
+    if coverage < LOW_COVERAGE:
+        message = (
+            f"About {100 * (1 - coverage):.0f}% of the ink is outside the detected lines. "
+            "Check the page and draw any missing line boxes manually."
+        )
+    elif suspicious:
+        message = "Some detected regions have unusual line shapes. Review the boxes carefully; manual selection may be more reliable."
+    else:
+        message = f"Detected {len(boxes)} line(s) in top-to-bottom order ({coverage:.0%} of the ink covered). Review the boxes before OCR."
+    return LineDetection(original_boxes, paragraph_breaks, confidence, message)
+
+
+
+MIN_LINE_ASPECT = 4.0
+
+
+def pad_to_line_aspect(image: Image.Image, min_aspect: float = MIN_LINE_ASPECT) -> Image.Image:
+    """Pad a short crop (e.g. one word) on the right to a line-like aspect ratio.
+
+    TrOCR resizes every crop to a square, so a narrow word is stretched far more
+    than an IAM line and tends to be read twice ("John John"). The padding uses
+    the crop's own background (median of its edge pixels), not pure white, so no
+    artificial edge appears on grey or coloured paper.
+    """
+    target_width = int(np.ceil(image.height * min_aspect))
+    if image.width >= target_width:
+        return image
+    pixels = np.asarray(image)
+    edges = np.concatenate([pixels[0], pixels[-1], pixels[:, 0], pixels[:, -1]])
+    fill = np.median(edges, axis=0).round().astype(np.uint8)
+    padded = Image.new(image.mode, (target_width, image.height), int(fill) if fill.ndim == 0 else tuple(int(v) for v in fill))
+    padded.paste(image, (0, 0))
+    return padded
+
+
+DETECTORS = {"v1": detect_text_lines_v1, "v2": detect_text_lines}

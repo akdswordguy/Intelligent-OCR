@@ -172,13 +172,13 @@ class OCRExportTests(unittest.TestCase):
             page_number=1,
             image=Image.new("RGB", (100, 80), source_color),
             page_size_points=(75, 60),
-            regions=[LineRegion((20, 20, 40, 30))],
+            regions=[LineRegion((20, 20, 80, 30))],
         )
 
         crop = _crop_region(page, page.regions[0])
 
         self.assertEqual(crop.mode, "RGB")
-        self.assertEqual(crop.size, (24, 14))
+        self.assertEqual(crop.size, (64, 14))
         self.assertEqual(crop.getpixel((5, 5)), source_color)
 
     def test_recognition_normalizes_line_to_autocontrast_grayscale_rgb(self) -> None:

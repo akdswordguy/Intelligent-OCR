@@ -53,6 +53,30 @@ the review record keeps it.
 - **Gate:** recall ≥ 85% and precision ≥ 85% at IoU 0.5 on validation pages.
   If the heuristic stalls below that, move to Track A-2.
 
+### Results (2026-10-24, detector v2 in `src/inference/line_detection.py`)
+Validation split, 246 IAM pages, 2,078 lines, IoU 0.5
+(`outputs/evaluation/line_detection_validation_{v1,v2b}_{page,hw}_20261024.json`):
+
+| Detector | Region | Precision | Recall | Mean / min page confidence |
+|---|---|---|---|---|
+| v1 (fixed threshold) | full page | 46.5% | 20.8% | 0.72 / 0.00 |
+| v1 | handwritten part | 92.9% | 25.3% | 0.41 / 0.00 |
+| **v2** | full page | 69.0% | 96.4% | 0.97 / 0.90 |
+| **v2** | handwritten part | **99.5%** | **99.8%** | 0.99 / 0.96 |
+
+- **Gate met** on the handwritten region. Full-page precision is lower only
+  because v2 also boxes the printed IAM header, which has no ground truth.
+- Tight-spacing stress test (40 validation forms, line crops stacked with no
+  white row between them): v1 finds **0** lines; v2 gets P 98.7 / R 100 with
+  touching lines, 96.7 / 93.9 at 15% overlap, 94.2 / 89.0 at 30% overlap.
+  Uneven line spacing is the remaining weakness (one global pitch per page).
+- Implemented: Sauvola (numpy, integral images) with a fixed-threshold option,
+  ruled-line and border removal, deskew on the ink mask, horizontal-only RLSA,
+  valley splitting of tall bands, ink-coverage confidence, short crops padded
+  to 4:1 with their own background. Not yet: trimming neighbour-line ink
+  (per-line blob masks) and seam-carving cuts.
+- Debug a real page: `scripts/debug_line_detection.py --image <file>`.
+
 ### Track A-2 (if needed): trained detector
 Options, in order of effort: Kraken baseline segmenter, Surya line
 detection, docTR / PaddleOCR text detection, or a small YOLO segmentation

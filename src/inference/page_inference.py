@@ -8,7 +8,7 @@ from typing import Sequence
 
 from PIL import Image, ImageDraw
 
-from src.inference.line_detection import detect_text_lines
+from src.inference.line_detection import detect_text_lines, pad_to_line_aspect
 from src.inference.trocr_inference import TrOCRInference
 from src.application.mvp_pipeline import preprocess_page
 
@@ -44,7 +44,7 @@ class PageInference:
         y1 = max(0, y1 - padding)
         x2 = min(page_image.width, x2 + padding)
         y2 = min(page_image.height, y2 + padding)
-        return page_image.crop((x1, y1, x2, y2))
+        return pad_to_line_aspect(page_image.crop((x1, y1, x2, y2)))
 
     @staticmethod
     def _draw_debug_image(page_image: Image.Image, regions: Sequence[tuple[int, int, int, int]], texts: Sequence[str]) -> str:

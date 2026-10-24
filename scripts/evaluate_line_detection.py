@@ -1,7 +1,10 @@
 """Measure page-level line detection against IAM page XML annotations.
 
-Uses only forms that contain lines assigned to the writer-independent test
-split. It reports box precision/recall and diagnostic missed/merged/split counts.
+Uses only forms whose lines belong to one writer-independent split (validation
+by default; the test split must be named explicitly and stays sealed for OCR
+decisions). It reports box precision/recall and diagnostic missed/merged/split
+counts. ``--crop-to-handwriting`` crops each page to its handwritten part, so
+the printed IAM header does not count as false detections.
 """
 
 from __future__ import annotations
@@ -13,19 +16,20 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.inference.line_detection import detect_text_lines  # noqa: E402
+from src.inference.line_detection import DETECTORS  # noqa: E402
 from src.data.split_validation import validate_writer_independent_splits  # noqa: E402
 
 
 BBox = tuple[int, int, int, int]
 IOU_THRESHOLD = 0.5
 OVERLAP_FRACTION = 0.2
+HANDWRITING_MARGIN = 40
 
 
 def _iou(first: BBox, second: BBox) -> float:
@@ -46,27 +50,51 @@ def _intersection_over_ground_truth(detected: BBox, truth: BBox) -> float:
     return intersection / area if area else 0.0
 
 
-def _ground_truth(page_path: Path, selected_line_ids: set[str]) -> list[tuple[str, BBox]]:
+def _component_box(components: list[ET.Element], width: int, height: int, margin: int) -> BBox:
+    return (
+        max(0, min(int(item.attrib["x"]) for item in components) - margin),
+        max(0, min(int(item.attrib["y"]) for item in components) - margin),
+        min(width, max(int(item.attrib["x"]) + int(item.attrib["width"]) for item in components) + margin),
+        min(height, max(int(item.attrib["y"]) + int(item.attrib["height"]) for item in components) + margin),
+    )
+
+
+def _ground_truth(page_path: Path, selected_line_ids: set[str]) -> tuple[list[tuple[str, BBox]], BBox | None]:
+    """Return selected line boxes and the bounding box of the whole handwritten part."""
     with Image.open(page_path) as source:
         description = source.info.get("Description")
         width, height = source.size
     if not description:
-        return []
+        return [], None
     root = ET.fromstring(description)
     output: list[tuple[str, BBox]] = []
+    all_components: list[ET.Element] = []
     for line in root.findall("./handwritten-part/line"):
-        line_id = line.attrib.get("id", "")
-        if line_id not in selected_line_ids:
-            continue
         components = line.findall(".//cmp")
-        if not components:
+        all_components.extend(components)
+        line_id = line.attrib.get("id", "")
+        if line_id not in selected_line_ids or not components:
             continue
-        x0 = max(0, min(int(item.attrib["x"]) for item in components) - 10)
-        y0 = max(0, min(int(item.attrib["y"]) for item in components) - 10)
-        x1 = min(width, max(int(item.attrib["x"]) + int(item.attrib["width"]) for item in components) + 10)
-        y1 = min(height, max(int(item.attrib["y"]) + int(item.attrib["height"]) for item in components) + 10)
-        output.append((line_id, (x0, y0, x1, y1)))
-    return output
+        output.append((line_id, _component_box(components, width, height, 10)))
+    region = _component_box(all_components, width, height, HANDWRITING_MARGIN) if all_components else None
+    return output, region
+
+
+def _shift(box: BBox, origin: BBox) -> BBox:
+    return (box[0] - origin[0], box[1] - origin[1], box[2] - origin[0], box[3] - origin[1])
+
+
+def _save_debug_overlay(path: Path, image: Image.Image, truth: list[tuple[str, BBox]], detected: list[BBox]) -> None:
+    """Ground truth in green, detections in red with their reading-order index."""
+    overlay = image.convert("RGB")
+    draw = ImageDraw.Draw(overlay)
+    for _line_id, box in truth:
+        draw.rectangle(box, outline=(0, 170, 0), width=5)
+    for index, box in enumerate(detected, start=1):
+        draw.rectangle(box, outline=(220, 0, 0), width=3)
+        draw.text((box[0] + 6, box[1] + 4), str(index), fill=(220, 0, 0))
+    overlay.thumbnail((1400, 1400))
+    overlay.save(path)
 
 
 def _match(
@@ -105,12 +133,17 @@ def _match(
     return len(used_detections), missed, false_detections
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=PROJECT_ROOT / "outputs" / "evaluation" / "line_detection_test.json")
+    parser.add_argument("--split", choices=("validation", "test"), default="validation")
+    parser.add_argument("--detector", choices=tuple(DETECTORS), default="v2")
+    parser.add_argument("--crop-to-handwriting", action="store_true", help="Detect on the handwritten part only (no printed header).")
+    parser.add_argument("--output", type=Path, required=True, help="New JSON path; existing results are never overwritten.")
+    parser.add_argument("--debug-dir", type=Path, default=None, help="Optional new folder for overlay PNGs.")
+    parser.add_argument("--debug-pages", type=int, default=6, help="Number of overlay PNGs to save when --debug-dir is set.")
     parser.add_argument("--iou-threshold", type=float, default=IOU_THRESHOLD)
     parser.add_argument("--max-pages", type=int, default=None, help="Exploratory cap only; capped figures are not final metrics.")
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def main() -> None:
@@ -123,26 +156,39 @@ def main() -> None:
     if output_path.exists():
         raise FileExistsError(f"Refusing to overwrite evaluation results: {output_path}")
 
-    test_csv = PROJECT_ROOT / "data" / "processed" / "test.csv"
-    split_writer_counts = validate_writer_independent_splits(test_csv.parent)
-    with test_csv.open(newline="", encoding="utf-8") as handle:
-        test_rows = list(csv.DictReader(handle))
-    test_line_ids = {row["line_id"] for row in test_rows}
-    test_form_ids = {row["form_id"] for row in test_rows}
+    debug_dir = args.debug_dir.resolve() if args.debug_dir is not None else None
+    if debug_dir is not None:
+        if debug_dir.exists():
+            raise FileExistsError(f"Refusing to overwrite debug overlays: {debug_dir}")
+        debug_dir.mkdir(parents=True)
+    detect = DETECTORS[args.detector]
+
+    split_csv = PROJECT_ROOT / "data" / "processed" / f"{args.split}.csv"
+    split_writer_counts = validate_writer_independent_splits(split_csv.parent)
+    with split_csv.open(newline="", encoding="utf-8") as handle:
+        split_rows = list(csv.DictReader(handle))
+    split_line_ids = {row["line_id"] for row in split_rows}
+    split_form_ids = {row["form_id"] for row in split_rows}
     raw_root = PROJECT_ROOT / "data" / "raw" / "iam" / "archive" / "data"
-    pages = sorted(path for path in raw_root.rglob("*.png") if path.stem in test_form_ids)
+    pages = sorted(path for path in raw_root.rglob("*.png") if path.stem in split_form_ids)
     if args.max_pages is not None:
         pages = pages[: args.max_pages]
 
     page_records: list[dict[str, object]] = []
     total_truth = total_detected = total_matched = total_merged = total_split = 0
     for path in pages:
-        truth = _ground_truth(path, test_line_ids)
+        truth, handwriting_box = _ground_truth(path, split_line_ids)
         if not truth:
             continue
         with Image.open(path) as source:
-            detection = detect_text_lines(source.convert("RGB"))
+            image = source.convert("RGB")
+        if args.crop_to_handwriting and handwriting_box is not None:
+            image = image.crop(handwriting_box)
+            truth = [(line_id, _shift(box, handwriting_box)) for line_id, box in truth]
+        detection = detect(image)
         detected = detection.boxes
+        if debug_dir is not None and len(page_records) < args.debug_pages:
+            _save_debug_overlay(debug_dir / f"{path.stem}.png", image, truth, detected)
         matched, missed, false_detections = _match(detected, truth, args.iou_threshold)
 
         merged = sum(
@@ -173,11 +219,13 @@ def main() -> None:
         )
 
     if not page_records:
-        raise ValueError("No IAM pages matched the test split. Check form IDs and the raw IAM archive path.")
+        raise ValueError(f"No IAM pages matched the {args.split} split. Check form IDs and the raw IAM archive path.")
     precision = total_matched / total_detected if total_detected else 0.0
     recall = total_matched / total_truth if total_truth else 0.0
     summary = {
-        "split": "test",
+        "split": args.split,
+        "detector": args.detector,
+        "crop_to_handwriting": args.crop_to_handwriting,
         "writer_counts": split_writer_counts,
         "is_full_split": args.max_pages is None,
         "page_count": len(page_records),
