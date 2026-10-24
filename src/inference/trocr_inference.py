@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Sequence, Union
+from typing import Any, Callable, Sequence, TypeVar, Union
 
 import torch
 from PIL import Image
 from transformers import TrOCRProcessor, VisionEncoderDecoderModel
 from transformers.utils import logging
 
+from src.inference.word_confidence import LineConfidence, build_line_confidence
+
 logging.set_verbosity_error()
+
+T = TypeVar("T")
 
 
 class TrOCRInference:
@@ -55,6 +59,31 @@ class TrOCRInference:
         bos_prefix: bool = False,
     ) -> torch.Tensor:
         """Generate raw token ids, including special tokens, for one image batch."""
+        return self._generate(
+            images,
+            num_beams=num_beams,
+            repetition_penalty=repetition_penalty,
+            no_repeat_ngram_size=no_repeat_ngram_size,
+            max_new_tokens=max_new_tokens,
+            length_penalty=length_penalty,
+            suppress_special=suppress_special,
+            bos_prefix=bos_prefix,
+        )
+
+    def _generate(
+        self,
+        images: Sequence[Image.Image],
+        *,
+        num_beams: int,
+        repetition_penalty: float,
+        no_repeat_ngram_size: int,
+        max_new_tokens: int,
+        length_penalty: float,
+        suppress_special: bool,
+        bos_prefix: bool,
+        **generate_kwargs: Any,
+    ) -> Any:
+        """Shared generation path; ``generate_kwargs`` go straight to ``model.generate``."""
         if num_beams < 1 or max_new_tokens < 1 or repetition_penalty <= 0:
             raise ValueError("num_beams and max_new_tokens must be positive; repetition_penalty must be greater than zero.")
         prepared = [image.convert("RGB") for image in images]
@@ -76,6 +105,7 @@ class TrOCRInference:
                 length_penalty=length_penalty,
                 early_stopping=num_beams > 1,
                 **extra,
+                **generate_kwargs,
             )
 
     def predict_image(
@@ -105,16 +135,103 @@ class TrOCRInference:
         changing model weights or the process environment. ``decoder_options``
         are the keyword arguments of ``generate_token_ids``.
         """
-        if batch_size < 1:
-            raise ValueError("batch_size must be positive.")
-        if not images:
-            return []
-
         def recognize_chunk(chunk: Sequence[Image.Image]) -> list[str]:
             generated_ids = self.generate_token_ids(chunk, **decoder_options)
             return [text.strip() for text in self.processor.batch_decode(generated_ids, skip_special_tokens=True)]
 
-        results: list[str] = []
+        return self._run_with_backoff(images, batch_size, recognize_chunk)
+
+    def predict_with_confidence(
+        self,
+        images: Sequence[Image.Image],
+        *,
+        num_alternatives: int = 5,
+        batch_size: int = 4,
+        **decoder_options: Any,
+    ) -> list[LineConfidence]:
+        """Recognize lines with per-word confidence and beam alternatives.
+
+        ``decoder_options`` are the keyword arguments of ``generate_token_ids``
+        (e.g. ``**DECODERS[name]``). Beam search keeps ``num_alternatives``
+        hypotheses; if the preset uses fewer beams, ``num_beams`` is raised to
+        ``num_alternatives`` so every alternative is a real beam. The best beam
+        therefore matches ``predict_images`` only when the preset already has at
+        least ``num_alternatives`` beams. With ``num_alternatives=1`` and a
+        greedy preset, decoding stays greedy. Word confidence is the lowest token
+        probability in the word under the decoder's processed distribution
+        (repetition penalty and n-gram blocking included).
+        """
+        if num_alternatives < 1:
+            raise ValueError("num_alternatives must be positive.")
+        options = dict(decoder_options)
+        options["num_beams"] = max(int(options.get("num_beams", 4)), num_alternatives)
+        is_beam_search = options["num_beams"] > 1
+        tokenizer = self.processor.tokenizer
+        special_ids = set(tokenizer.all_special_ids)
+
+        def recognize_chunk(chunk: Sequence[Image.Image]) -> list[LineConfidence]:
+            output = self._generate(
+                chunk,
+                num_beams=options["num_beams"],
+                repetition_penalty=options.get("repetition_penalty", 1.15),
+                no_repeat_ngram_size=options.get("no_repeat_ngram_size", 0),
+                max_new_tokens=options.get("max_new_tokens", 128),
+                length_penalty=options.get("length_penalty", 1.0),
+                suppress_special=options.get("suppress_special", False),
+                bos_prefix=options.get("bos_prefix", False),
+                num_return_sequences=num_alternatives,
+                output_scores=True,
+                return_dict_in_generate=True,
+            )
+            # Beam scores are already log-softmaxed; greedy scores are raw logits.
+            transition = self.model.compute_transition_scores(
+                output.sequences,
+                output.scores,
+                getattr(output, "beam_indices", None) if is_beam_search else None,
+                normalize_logits=not is_beam_search,
+            ).cpu()
+            sequences = output.sequences.cpu()
+            # Transition scores cover generated steps only: the forced prefix
+            # (decoder start, plus <s> with bos_prefix) is never scored.
+            prefix_length = sequences.shape[1] - transition.shape[1]
+            texts = [text.strip() for text in tokenizer.batch_decode(sequences, skip_special_tokens=True)]
+            sequence_scores = (
+                output.sequences_scores.cpu().tolist()
+                if getattr(output, "sequences_scores", None) is not None
+                else transition.sum(dim=1).tolist()
+            )
+            lines: list[LineConfidence] = []
+            for line_index in range(len(chunk)):
+                best = line_index * num_alternatives
+                kept = [
+                    (token_id, float(log_prob))
+                    for token_id, log_prob in zip(sequences[best, prefix_length:].tolist(), transition[best].tolist())
+                    if token_id not in special_ids
+                ]
+                lines.append(build_line_confidence(
+                    tokens=tokenizer.convert_ids_to_tokens([token_id for token_id, _ in kept]),
+                    log_probs=[log_prob for _, log_prob in kept],
+                    tokens_to_string=tokenizer.convert_tokens_to_string,
+                    text=texts[best],
+                    beam_texts=texts[best:best + num_alternatives],
+                    sequence_score=float(sequence_scores[best]),
+                ))
+            return lines
+
+        return self._run_with_backoff(images, batch_size, recognize_chunk)
+
+    def _run_with_backoff(
+        self,
+        images: Sequence[Image.Image],
+        batch_size: int,
+        recognize_chunk: Callable[[Sequence[Image.Image]], list[T]],
+    ) -> list[T]:
+        """Run ``recognize_chunk`` over ordered chunks, halving the chunk on CUDA OOM."""
+        if batch_size < 1:
+            raise ValueError("batch_size must be positive.")
+        if not images:
+            return []
+        results: list[T] = []
         index = 0
         current_batch_size = min(batch_size, len(images))
         while index < len(images):
