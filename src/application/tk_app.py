@@ -12,6 +12,7 @@ from PIL import Image, ImageTk
 from src.application.mvp_pipeline import (
     DocumentPage,
     LineRegion,
+    _crop_region,
     OCRDocument,
     PresetRecognizer,
     RetryPreprocessing,
@@ -27,12 +28,16 @@ from src.application.mvp_pipeline import (
     straighten_page,
     suspicion_flags,
 )
+from src.application.review import issue_summary, line_segments, load_user_dictionary
+from src.application.review_editor import ReviewEditor
 from src.config import APP_DECODER_CHOICES, APP_DEFAULT_DECODER, DECODERS
 from src.inference.trocr_inference import TrOCRInference
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CHECKPOINT_PATH = PROJECT_ROOT / "outputs" / "checkpoints" / "best_model"
+# "Add to dictionary" words (names etc.); never flagged as doubtful again. data/ is gitignored.
+USER_DICTIONARY_PATH = PROJECT_ROOT / "data" / "user_dictionary.txt"
 
 
 class OCRReviewApp:
@@ -65,8 +70,14 @@ class OCRReviewApp:
         self.selection_start: tuple[float, float] | None = None
         self.selection_rectangle: int | None = None
         self.selected_region_index: int | None = None
+        self.editors: dict[int, ReviewEditor] = {}  # one review editor per recognized page
+        self.user_dictionary_path = USER_DICTIONARY_PATH
+        self.raw_view = tk.StringVar(value="raw")
+        self.crop_photo: ImageTk.PhotoImage | None = None
 
         self._build_widgets()
+        self.root.bind("<F8>", lambda _event: self._step_issue(1))
+        self.root.bind("<Shift-F8>", lambda _event: self._step_issue(-1))
         if initial_image:
             self._open_path(Path(initial_image))
 
@@ -147,38 +158,54 @@ class OCRReviewApp:
         panes.add(text_frame, weight=2)
         instructions_frame = ttk.LabelFrame(text_frame, text="Custom OCR instructions / preferences", padding=6)
         instructions_frame.pack(fill=tk.X, pady=(0, 8))
-        self.instructions_text = tk.Text(instructions_frame, height=3, wrap=tk.WORD)
+        self.instructions_text = tk.Text(instructions_frame, height=2, wrap=tk.WORD)
         self.instructions_text.pack(fill=tk.X)
         ttk.Label(
             instructions_frame,
             text="Saved with the review record only. TrOCR does not consume these instructions.",
             wraplength=450,
         ).pack(anchor=tk.W)
-        ttk.Label(text_frame, text="Raw OCR and retry results (preserved separately)").pack(anchor=tk.W)
-        self.raw_text = tk.Text(text_frame, height=16, wrap=tk.WORD, state=tk.DISABLED)
-        raw_scroll = ttk.Scrollbar(text_frame, orient=tk.VERTICAL, command=self.raw_text.yview)
+        raw_header = ttk.Frame(text_frame)
+        raw_header.pack(fill=tk.X)
+        ttk.Label(raw_header, text="Read-only:").pack(side=tk.LEFT)
+        ttk.Radiobutton(raw_header, text="Raw OCR + retries", value="raw", variable=self.raw_view, command=self._refresh_raw_panel).pack(side=tk.LEFT, padx=(4, 0))
+        ttk.Radiobutton(raw_header, text="Suggested text", value="suggested", variable=self.raw_view, command=self._refresh_raw_panel).pack(side=tk.LEFT, padx=(4, 0))
+        raw_body = ttk.Frame(text_frame)
+        raw_body.pack(fill=tk.X)
+        self.raw_text = tk.Text(raw_body, height=5, wrap=tk.WORD, state=tk.DISABLED)
+        raw_scroll = ttk.Scrollbar(raw_body, orient=tk.VERTICAL, command=self.raw_text.yview)
         self.raw_text.configure(yscrollcommand=raw_scroll.set)
         self.raw_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         raw_scroll.pack(side=tk.RIGHT, fill=tk.Y)
 
-        corrected_frame = ttk.Frame(text_frame, padding=(0, 10, 0, 0))
-        corrected_frame.pack(fill=tk.BOTH, expand=True)
+        crop_frame = ttk.LabelFrame(text_frame, text="Selected line (compare with the text below)", padding=4)
+        crop_frame.pack(fill=tk.X, pady=(8, 0))
+        self.crop_canvas = tk.Canvas(crop_frame, height=80, background="#ffffff", highlightthickness=0)
+        self.crop_canvas.pack(fill=tk.X)
+
+        review_toolbar = ttk.Frame(text_frame, padding=(0, 6, 0, 2))
+        review_toolbar.pack(fill=tk.X)
+        ttk.Button(review_toolbar, text="< Previous issue", command=lambda: self._step_issue(-1)).pack(side=tk.LEFT)
+        ttk.Button(review_toolbar, text="Next issue >", command=lambda: self._step_issue(1)).pack(side=tk.LEFT, padx=(4, 0))
+        ttk.Button(review_toolbar, text="Accept all", command=self._accept_all).pack(side=tk.LEFT, padx=(12, 0))
+        ttk.Button(review_toolbar, text="Reject all", command=self._reject_all).pack(side=tk.LEFT, padx=(4, 0))
+        self.issue_counter = tk.StringVar(value="")
+        ttk.Label(review_toolbar, textvariable=self.issue_counter).pack(side=tk.RIGHT)
+
         ttk.Label(
-            corrected_frame,
-            text="Corrected text — edit manually; use [[?uncertain text?]] to mark uncertainty",
+            text_frame,
+            text="Final text. Yellow = doubtful, green underline = suggestion, grey = your change. "
+            "Click a highlight (right-click any word) for options; F8 / Shift+F8 = next / previous issue.",
+            wraplength=470,
         ).pack(anchor=tk.W)
-        corrected_body = ttk.Frame(corrected_frame)
-        corrected_body.pack(fill=tk.BOTH, expand=True)
-        self.corrected_text = tk.Text(corrected_body, height=16, wrap=tk.WORD)
-        corrected_scroll = ttk.Scrollbar(corrected_body, orient=tk.VERTICAL, command=self.corrected_text.yview)
-        self.corrected_text.configure(yscrollcommand=corrected_scroll.set)
-        self.corrected_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        corrected_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        ttk.Label(
-            corrected_frame,
-            text="Auto-detected boxes are estimates. Review them and use manual boxes when needed.",
-            wraplength=460,
-        ).pack(anchor=tk.W, pady=(4, 0))
+        self.editor_area = ttk.Frame(text_frame)
+        self.editor_area.pack(fill=tk.BOTH, expand=True)
+        self.editor_placeholder = tk.Text(self.editor_area, height=10, wrap=tk.WORD, foreground="#777777")
+        self.editor_placeholder.insert("1.0", "Run OCR on this page to review and correct its text here.")
+        self.editor_placeholder.configure(state=tk.DISABLED)
+        self.editor_placeholder.pack(fill=tk.BOTH, expand=True)
+        self.review_hint = tk.StringVar(value="Auto-detected boxes are estimates. Review them and use manual boxes when needed.")
+        ttk.Label(text_frame, textvariable=self.review_hint, wraplength=470, foreground="#33557a").pack(anchor=tk.W, pady=(4, 0))
 
     def _choose_document(self) -> None:
         filename = filedialog.askopenfilename(
@@ -195,6 +222,9 @@ class OCRReviewApp:
             messagebox.showerror("Could not open document", str(error))
             return
         self._save_editor_state()
+        for editor in self.editors.values():
+            editor.destroy()
+        self.editors.clear()
         self.document = document
         self.current_index = 0
         self.selected_region_index = None
@@ -211,8 +241,9 @@ class OCRReviewApp:
         if self.document is not None:
             self.document.ocr_instructions = self.instructions_text.get("1.0", "end-1c").strip()
         page = self._current_page
-        if page is not None and page.recognized:
-            page.corrected_text = self.corrected_text.get("1.0", "end-1c")
+        editor = self.editors.get(self.current_index)
+        if page is not None and page.recognized and editor is not None:
+            page.corrected_text = editor.get_text()
 
     def _show_page(self) -> None:
         self._save_editor_state()
@@ -221,13 +252,138 @@ class OCRReviewApp:
         self._render_page()
         self.instructions_text.delete("1.0", tk.END)
         self.instructions_text.insert("1.0", self.document.ocr_instructions if self.document else "")
+        self._refresh_raw_panel()
+        self._show_editor()
+        self._show_line_crop(None)
+        self._update_status()
+
+    # ----- review editor (spec B3) -----
+    def _show_editor(self) -> None:
+        """Show the current page's review editor, creating it after OCR; hide the others."""
+        page = self._current_page
+        for editor in self.editors.values():
+            editor.pack_forget()
+        self.editor_placeholder.pack_forget()
+        if page is None or not page.recognized:
+            self.editor_placeholder.pack(fill=tk.BOTH, expand=True)
+            self.issue_counter.set("")
+            return
+        editor = self.editors.get(self.current_index)
+        if editor is None:
+            editor = ReviewEditor(
+                self.editor_area,
+                [(region.raw_text, region.paragraph_before) for region in page.regions],
+                page.review_words,
+                user_dictionary_path=self.user_dictionary_path,
+                on_line_selected=self._select_line,
+                on_change=self._on_review_change,
+                on_hint=self.review_hint.set,
+            )
+            self.editors[self.current_index] = editor
+        editor.pack(fill=tk.BOTH, expand=True)
+        self._on_review_change()
+
+    def _current_editor(self) -> ReviewEditor | None:
+        page = self._current_page
+        return self.editors.get(self.current_index) if page is not None and page.recognized else None
+
+    def _on_review_change(self) -> None:
+        page = self._current_page
+        self.issue_counter.set(issue_summary(page.review_words) if page is not None and page.recognized else "")
+        if self.raw_view.get() == "suggested":
+            self._refresh_raw_panel()
+
+    def _step_issue(self, step: int) -> None:
+        editor = self._current_editor()
+        if editor is None:
+            self.status.set("Run OCR on this page first; then F8 / Shift+F8 move between doubtful words.")
+            return
+        editor.step_issue(step)
+        editor.text.focus_set()
+
+    def _accept_all(self) -> None:
+        editor = self._current_editor()
+        if editor is None:
+            return
+        count = editor.accept_all()
+        self.review_hint.set(
+            f"Accepted {count} item(s): suggestions applied, remaining doubtful words kept as read. "
+            "Raw OCR is unchanged; every decision is saved in the review record."
+        )
+
+    def _reject_all(self) -> None:
+        editor = self._current_editor()
+        if editor is None:
+            return
+        count = editor.reject_all()
+        self.review_hint.set(
+            f"Rejected {count} suggestion(s); those words show the original OCR again. Doubtful words stay highlighted."
+            if count else "No pending suggestions to reject (automatic suggestions arrive with B2). Doubtful words stay highlighted."
+        )
+
+    def _select_line(self, line: int | None) -> None:
+        """Link the editor to the page: highlight the line's box and show its crop."""
+        page = self._current_page
+        if page is None or line is None or not 0 <= line < len(page.regions):
+            return
+        if line != self.selected_region_index:
+            self.selected_region_index = line
+            self._draw_regions()
+            self._scroll_to_region(line)
+        self._show_line_crop(line)
+
+    def _scroll_to_region(self, index: int) -> None:
+        page = self._current_page
+        if page is None or self.zoom_factor <= 1.0:
+            return
+        x0, y0, _, _ = page.regions[index].bbox
+        region = self.canvas.cget("scrollregion").split()
+        if len(region) == 4 and float(region[2]) > 0 and float(region[3]) > 0:
+            self.canvas.xview_moveto(max(0.0, (self.image_origin[0] + x0 * self.display_scale - 40) / float(region[2])))
+            self.canvas.yview_moveto(max(0.0, (self.image_origin[1] + y0 * self.display_scale - 40) / float(region[3])))
+
+    def _show_line_crop(self, line: int | None) -> None:
+        self.crop_canvas.delete("all")
+        page = self._current_page
+        if page is None or line is None or not 0 <= line < len(page.regions):
+            self.crop_photo = None
+            self.crop_canvas.create_text(8, 40, anchor=tk.W, fill="#888888", text="Click a word or line in the text to see its handwriting here.")
+            return
+        try:
+            crop = _crop_region(page, page.regions[line])
+        except ValueError:
+            return
+        width = max(50, self.crop_canvas.winfo_width() - 8)
+        scale = min(width / crop.width, 76 / crop.height)
+        shown = crop.resize((max(1, round(crop.width * scale)), max(1, round(crop.height * scale))), Image.Resampling.LANCZOS)
+        self.crop_photo = ImageTk.PhotoImage(shown)
+        self.crop_canvas.create_image(4, 40, image=self.crop_photo, anchor=tk.W)
+        self.crop_canvas.create_text(width, 4, anchor=tk.NE, fill="#ec7a10", text=f"line {line + 1}")
+
+    def _refresh_raw_panel(self) -> None:
+        page = self._current_page
+        content = ""
+        if page is not None and page.recognized:
+            content = self._format_suggested(page) if self.raw_view.get() == "suggested" else self._format_raw_review(page)
         self.raw_text.configure(state=tk.NORMAL)
         self.raw_text.delete("1.0", tk.END)
-        self.raw_text.insert("1.0", self._format_raw_review(page) if page and page.recognized else "")
+        self.raw_text.insert("1.0", content)
         self.raw_text.configure(state=tk.DISABLED)
-        self.corrected_text.delete("1.0", tk.END)
-        self.corrected_text.insert("1.0", page.corrected_text if page and page.recognized else "")
-        self._update_status()
+
+    @staticmethod
+    def _format_suggested(page: DocumentPage) -> str:
+        """Raw OCR with every automatic suggestion applied (no user decisions)."""
+        lines: list[str] = []
+        for index, region in enumerate(page.regions):
+            words = [word for word in page.review_words if word.line == index]
+            text = "".join(
+                segment if word is None else (word.suggestion.proposed if word.suggestion else word.raw)
+                for segment, word in line_segments(region.raw_text, words)
+            )
+            lines.append(("\n" if region.paragraph_before else "") + text)
+        has_suggestions = any(word.suggestion for word in page.review_words)
+        note = "" if has_suggestions else "[No automatic suggestions yet: the auto-correct engine (B2) is not built, so this equals the raw OCR.]\n\n"
+        return note + "\n".join(lines)
 
     def _render_page(self) -> None:
         self.canvas.delete("all")
@@ -263,7 +419,15 @@ class OCRReviewApp:
             )
         )
         self.canvas.create_image(*self.image_origin, image=self.page_photo, anchor=tk.NW, tags="page")
+        self._draw_regions()
+        self.zoom_label.set(f"{self.display_scale * 100:.0f}%")
 
+    def _draw_regions(self) -> None:
+        """Redraw only the line boxes (cheap; used when the selection changes)."""
+        self.canvas.delete("region")
+        page = self._current_page
+        if page is None:
+            return
         for index, region in enumerate(page.regions, start=1):
             x0, y0, x1, y1 = region.bbox
             screen_box = (
@@ -283,7 +447,6 @@ class OCRReviewApp:
                 fill=color,
                 tags="region",
             )
-        self.zoom_label.set(f"{self.display_scale * 100:.0f}%")
         if self.selected_region_index is None or self.selected_region_index >= len(page.regions):
             self.selected_line_label.set("No line selected")
         else:
@@ -335,7 +498,11 @@ class OCRReviewApp:
         canvas_position = self._canvas_position(event)
         self.selected_region_index = self._region_at(*canvas_position)
         if self.selected_region_index is not None:
-            self._render_page()
+            self._draw_regions()
+            editor = self._current_editor()
+            if editor is not None:
+                editor.focus_line(self.selected_region_index)
+                self._show_line_crop(self.selected_region_index)
             return
         if page.recognized:
             return
@@ -459,12 +626,16 @@ class OCRReviewApp:
         self.selected_region_index = None
         self._show_page()
 
-    @staticmethod
-    def _reset_page(page: DocumentPage) -> None:
+    def _reset_page(self, page: DocumentPage) -> None:
         page.recognized = False
         page.corrected_text = ""
+        page.review_words = []
+        editor = self.editors.pop(self.current_index, None)
+        if editor is not None:
+            editor.destroy()
         for region in page.regions:
             region.raw_text = ""
+            region.confidence = None
             region.retries.clear()
 
     def _straighten_page(self) -> None:
@@ -580,7 +751,7 @@ class OCRReviewApp:
         self.root.update_idletasks()
         start = time.perf_counter()
         try:
-            recognize_page(page, self._recognizer())
+            recognize_page(page, self._recognizer(), load_user_dictionary(self.user_dictionary_path))
         except (ImportError, OSError, RuntimeError, ValueError) as error:
             messagebox.showerror("OCR failed", str(error))
             return
@@ -593,7 +764,7 @@ class OCRReviewApp:
         self.status.set(
             f"Page {page.page_number}: {len(page.regions)} lines, "
             f"{elapsed:.1f}s on {self.inference.device} with {self.decoder_name.get()}; "
-            f"{flagged_lines} line(s) flagged for review."
+            f"{flagged_lines} line(s) flagged for review; {issue_summary(page.review_words)}. Press F8 to review."
         )
 
     def _ensure_inference(self) -> bool:
@@ -689,10 +860,8 @@ class OCRReviewApp:
             self.root.configure(cursor="")
 
         elapsed = time.perf_counter() - start
-        self.raw_text.configure(state=tk.NORMAL)
-        self.raw_text.delete("1.0", tk.END)
-        self.raw_text.insert("1.0", self._format_raw_review(page))
-        self.raw_text.configure(state=tk.DISABLED)
+        self.raw_view.set("raw")
+        self._refresh_raw_panel()
         self.status.set(
             f"Line {index + 1} retry ({result.preprocessing}) complete in {elapsed:.1f}s; "
             "original and corrected text were preserved."

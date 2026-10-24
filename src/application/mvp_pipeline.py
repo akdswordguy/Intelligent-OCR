@@ -10,11 +10,16 @@ import tempfile
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from collections.abc import Iterable
 from typing import Any, Literal, Protocol
 import xml.etree.ElementTree as ET
 
 import pymupdf
 from PIL import Image, ImageFilter, ImageOps
+from src.config import TRAINING_PREPROCESSING
+from src.data.preprocessing import prepare_line_image
+from src.application.review import ReviewWord, build_line_words
+from src.inference.word_confidence import LineConfidence
 from src.inference.line_detection import LineDetection, detect_text_lines, needs_straightening, pad_to_line_aspect
 from src.inference.page_geometry import Rectification, rectify_page
 
@@ -47,6 +52,14 @@ class PresetRecognizer:
     def predict_image(self, image: Image.Image) -> str:
         return self.backend.predict_image(image, **self.options)
 
+    @property
+    def supports_confidence(self) -> bool:
+        return hasattr(self.backend, "predict_with_confidence")
+
+    def predict_with_confidence(self, images: list[Image.Image]) -> list[LineConfidence]:
+        """Per-word confidence and beam alternatives (spec B1) with the same preset."""
+        return self.backend.predict_with_confidence(images, **self.options)
+
 
 @dataclass
 class LineRegion:
@@ -56,6 +69,7 @@ class LineRegion:
     raw_text: str = ""
     retries: list[RetryResult] = field(default_factory=list)
     paragraph_before: bool = False
+    confidence: LineConfidence | None = None  # B1 word confidences for raw_text, if available
 
 
 @dataclass
@@ -77,6 +91,7 @@ class DocumentPage:
     regions: list[LineRegion] = field(default_factory=list)
     recognized: bool = False
     corrected_text: str = ""
+    review_words: list[ReviewWord] = field(default_factory=list)  # B3 word-level decisions
 
     @property
     def raw_text(self) -> str:
@@ -97,9 +112,11 @@ class OCRDocument:
 
 
 def preprocess_page(image: Image.Image) -> Image.Image:
-    """Normalize contrast for recognition without changing the export background."""
-    grayscale = ImageOps.grayscale(image)
-    return ImageOps.autocontrast(grayscale).convert("RGB")
+    """Normalize contrast for recognition without changing the export background.
+
+    Same function as training (``TRAINING_PREPROCESSING``), so line crops match what the model saw.
+    """
+    return prepare_line_image(image, TRAINING_PREPROCESSING)
 
 
 def preprocess_retry_line(image: Image.Image, method: RetryPreprocessing) -> Image.Image:
@@ -253,8 +270,13 @@ def load_document(source_path: str | Path, dpi: int = PDF_RENDER_DPI) -> OCRDocu
     return OCRDocument(source_path=source, pages=pages, is_pdf=suffix == ".pdf")
 
 
-def recognize_page(page: DocumentPage, inference: ImageRecognizer) -> str:
-    """Recognize only user-selected line crops; never guess page segmentation."""
+def recognize_page(page: DocumentPage, inference: ImageRecognizer, user_dictionary: Iterable[str] = ()) -> str:
+    """Recognize only user-selected line crops; never guess page segmentation.
+
+    With a recognizer that has ``predict_with_confidence`` (``PresetRecognizer``
+    over ``TrOCRInference``), each line also gets B1 word confidences and the
+    page gets review words for the editor; the raw text is the best beam.
+    """
     if not page.regions:
         raise ValueError("Select at least one text-line region on this page before running OCR.")
     if page.recognized:
@@ -262,13 +284,21 @@ def recognize_page(page: DocumentPage, inference: ImageRecognizer) -> str:
     if any(is_page_sized_region(page, region) for region in page.regions):
         raise ValueError("A line box covers too much of the page to be one text line. Split it into individual lines.")
 
-    predictions: list[str] = []
-    for region in page.regions:
-        # Match the selected validation baseline before recognition.
-        predictions.append(inference.predict_image(preprocess_page(_crop_region(page, region))))
+    # Match the selected validation baseline before recognition.
+    crops = [preprocess_page(_crop_region(page, region)) for region in page.regions]
+    if getattr(inference, "supports_confidence", False):
+        lines: list[LineConfidence | None] = list(inference.predict_with_confidence(crops))
+        predictions = [line.text for line in lines]
+    else:
+        lines = [None] * len(crops)
+        predictions = [inference.predict_image(crop) for crop in crops]
 
-    for region, prediction in zip(page.regions, predictions):
+    dictionary = list(user_dictionary)
+    page.review_words = []
+    for index, (region, prediction, line) in enumerate(zip(page.regions, predictions, lines)):
         region.raw_text = prediction
+        region.confidence = line
+        page.review_words.extend(build_line_words(index, line, dictionary))
     page.recognized = True
     page.corrected_text = page.raw_text
     return page.raw_text
@@ -459,7 +489,7 @@ def export_document(document: OCRDocument, output_parent: str | Path) -> Path:
     corrected_pages = _page_text(document, corrected=True)
     review = {
         "source": document.source_path.name,
-        "correction_policy": "No automatic corrections are applied. Raw OCR is preserved; corrected text contains only user edits.",
+        "correction_policy": "No automatic corrections are applied. Raw OCR is preserved; corrected text contains only user edits and review decisions.",
         "ocr_instructions": document.ocr_instructions,
         "ocr_instructions_note": "Stored as user preferences only; not passed to TrOCR and does not alter preprocessing or recognition.",
         "uncertainty_notation": "[[?text?]]",
@@ -470,12 +500,14 @@ def export_document(document: OCRDocument, output_parent: str | Path) -> Path:
                 "corrected_text": corrected_text,
                 "proposed_changes": _proposed_changes(raw_text, corrected_text),
                 "uncertain_spans": UNCERTAINTY_PATTERN.findall(corrected_text),
+                "word_review": [word.to_record() for word in page.review_words],
                 "line_regions": [
                     {
                         "bbox": list(region.bbox),
                         "paragraph_before": region.paragraph_before,
                         "raw_text": region.raw_text,
                         "raw_suspicion_flags": suspicion_flags(region.raw_text),
+                        "beam_texts": list(region.confidence.beam_texts) if region.confidence else [],
                         "retry_results": [
                             {
                                 "preprocessing": retry.preprocessing,
