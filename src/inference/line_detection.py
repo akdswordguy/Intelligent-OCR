@@ -19,6 +19,9 @@ class LineDetection:
     paragraph_breaks: set[int]
     confidence: float
     message: str
+    warnings: tuple[str, ...] = ()
+    skew_degrees: float = 0.0  # page tilt found (and corrected internally) by detector v3
+    curvature_lines: float = 0.0  # largest dewarp shift, in line spacings
 
 
 def _estimate_skew_angle(gray: Image.Image) -> float:
@@ -463,6 +466,11 @@ LINE_BAND_FRACTION = 0.25
 GHOST_DARK_FRACTION = 0.15
 # Paper darker than this (raw grey level) means a photo rather than a flatbed scan.
 PHOTO_PAPER_LEVEL = 235
+# Median line height (original pixels) below which OCR quality is at risk.
+LOW_RESOLUTION_LINE_HEIGHT = 30
+# Suggest "Straighten photo" above this tilt or line curvature.
+STRAIGHTEN_SKEW_DEGREES = 1.0
+STRAIGHTEN_CURVATURE_LINES = 0.5
 # Ruled windows already bound each line, so trim stray rows more firmly.
 RULED_ROW_TRIM_FRACTION = 0.10
 MAX_BOX_INK_DENSITY = 0.4
@@ -520,6 +528,75 @@ def _has_two_rows(profile: np.ndarray, top: int, bottom: int, line_height: float
     inner = low[int(len(low) * 0.2):int(len(low) * 0.8)]
     longest = max((end - start for start, end in _runs(inner)), default=0)
     return longest >= max(3, line_height * 0.25)
+
+
+def _box_ink(ink: np.ndarray, box: tuple[int, int, int, int]) -> int:
+    x0, y0, x1, y1 = box
+    return int(ink[y0:y1, x0:x1].sum())
+
+
+def _near_duplicates(a: tuple[int, int, int, int], b: tuple[int, int, int, int], min_containment: float) -> bool:
+    width = max(0, min(a[2], b[2]) - max(a[0], b[0]))
+    height = max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    smaller = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    if not smaller or width * height < smaller * min_containment:
+        return False
+    centre_gap = abs((a[1] + a[3]) - (b[1] + b[3])) / 2
+    return centre_gap < min(a[3] - a[1], b[3] - b[1]) / 2
+
+
+def deduplicate_boxes(
+    boxes: list[tuple[int, int, int, int]], ink: np.ndarray, min_own: float = 0.35, min_containment: float = 0.7,
+) -> list[tuple[int, int, int, int]]:
+    """Drop boxes that repeat a neighbour's writing.
+
+    Each ink row inside overlapping boxes belongs to the box whose vertical
+    centre is nearest, so a box keeps the line it is centred on even when it
+    is tall enough to reach a neighbour. A box owning less than ``min_own`` of
+    its ink (e.g. a box shifted onto show-through below a real line) is
+    dropped. Of two near-duplicates (the smaller box at least ``min_containment``
+    inside the other, centres less than half a box height apart) the one with
+    less ink is dropped. Reading order is kept.
+    """
+    centres = [(box[1] + box[3]) / 2 for box in boxes]
+    keep = []
+    for i, (x0, y0, x1, y1) in enumerate(boxes):
+        rows = np.arange(y0, y1)
+        owned = np.ones(len(rows), dtype=bool)
+        for j, other in enumerate(boxes):
+            if j == i or other[2] <= x0 or other[0] >= x1 or other[3] <= y0 or other[1] >= y1:
+                continue
+            inside = (rows >= other[1]) & (rows < other[3])
+            owned &= ~(inside & (np.abs(rows - centres[j]) < np.abs(rows - centres[i])))
+        row_ink = ink[y0:y1, x0:x1].sum(axis=1)
+        total = int(row_ink.sum())
+        keep.append(total > 0 and row_ink[owned].sum() >= total * min_own)
+    for i in range(len(boxes)):
+        for j in range(i + 1, len(boxes)):
+            if keep[i] and keep[j] and _near_duplicates(boxes[i], boxes[j], min_containment):
+                weaker = i if _box_ink(ink, boxes[i]) < _box_ink(ink, boxes[j]) else j
+                keep[weaker] = False
+    return [box for box, kept in zip(boxes, keep) if kept]
+
+
+def drop_border_debris(
+    boxes: list[tuple[int, int, int, int]], ink: np.ndarray, margin_fraction: float = 0.01,
+    low: float = 0.3, edge_band: float = 0.04,
+) -> list[tuple[int, int, int, int]]:
+    """Drop boxes at the image border that hold little ink or sit entirely in the
+    outer ``edge_band`` of the page height (desk, page edge, shadow)."""
+    if not boxes:
+        return boxes
+    height, width = ink.shape
+    margin = max(2, int(max(height, width) * margin_fraction))
+    median = float(np.median([_box_ink(ink, box) for box in boxes]))
+
+    def debris(box: tuple[int, int, int, int]) -> bool:
+        at_border = box[0] <= margin or box[1] <= margin or box[2] >= width - margin or box[3] >= height - margin
+        in_edge_band = box[3] <= height * edge_band or box[1] >= height * (1 - edge_band)
+        return at_border and (_box_ink(ink, box) < median * low or in_edge_band)
+
+    return [box for box in boxes if not debris(box)]
 
 
 def detect_text_lines_v3(
@@ -627,6 +704,7 @@ def detect_text_lines_v3(
         if text_ink[box[1]:box[3], box[0]:box[2]].sum() / area > MAX_BOX_INK_DENSITY:
             continue  # solid dark blob: desk, page edge or shadow, not writing
         boxes.append(box)
+    boxes = drop_border_debris(deduplicate_boxes(boxes, dark_ink), dark_ink)
     if not boxes:
         return LineDetection([], set(), 0.0, "Ink was found, but no plausible line shapes were detected. Draw the line boxes manually.")
 
@@ -667,7 +745,30 @@ def detect_text_lines_v3(
     else:
         guide = "ruled-line guides" if mode == "ruled" else "ink projections"
         message = f"Detected {len(boxes)} line(s) using {guide} ({coverage:.0%} of the ink covered). Review the boxes before OCR."
-    return LineDetection(original_boxes, paragraph_breaks, confidence, message)
+
+    warnings: list[str] = []
+    line_height_px = line_height / scale
+    if line_height_px < LOW_RESOLUTION_LINE_HEIGHT:
+        warnings.append(
+            f"Low resolution: text lines are only about {line_height_px:.0f} px tall "
+            f"(OCR works best at {LOW_RESOLUTION_LINE_HEIGHT}+ px). Use a closer photo or a higher-resolution scan."
+        )
+    curvature_lines = float(np.abs(dewarp.offsets).max()) / max(pitch, 1.0)
+    if abs(skew_angle) > STRAIGHTEN_SKEW_DEGREES or curvature_lines > STRAIGHTEN_CURVATURE_LINES:
+        warnings.append(
+            f"The page is tilted {skew_angle:+.1f} degrees and its lines bend by up to {curvature_lines:.1f} line spacings. "
+            "Straighten the photo first so line boxes fit the writing."
+        )
+    return LineDetection(
+        original_boxes, paragraph_breaks, confidence, message,
+        warnings=tuple(warnings), skew_degrees=float(skew_angle), curvature_lines=curvature_lines,
+    )
+
+
+
+def needs_straightening(detection: LineDetection) -> bool:
+    """True when the page is tilted or curved enough that "Straighten photo" should be suggested."""
+    return abs(detection.skew_degrees) > STRAIGHTEN_SKEW_DEGREES or detection.curvature_lines > STRAIGHTEN_CURVATURE_LINES
 
 
 DETECTORS["v3"] = detect_text_lines_v3

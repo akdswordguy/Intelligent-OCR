@@ -132,3 +132,12 @@ def build_line_confidence(
         ),
         beam_texts=tuple(beam_texts),
     )
+
+
+def low_confidence_flags(line: LineConfidence, first_threshold: float | None = None, threshold: float | None = None) -> list[bool]:
+    """Per-word review flags using the calibrated thresholds from ``src.config``."""
+    from src.config import DOUBTFUL_FIRST_WORD_THRESHOLD, DOUBTFUL_WORD_THRESHOLD
+
+    first = DOUBTFUL_FIRST_WORD_THRESHOLD if first_threshold is None else first_threshold
+    other = DOUBTFUL_WORD_THRESHOLD if threshold is None else threshold
+    return [word.confidence < (first if index == 0 else other) for index, word in enumerate(line.words)]

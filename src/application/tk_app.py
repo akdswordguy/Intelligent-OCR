@@ -22,6 +22,7 @@ from src.application.mvp_pipeline import (
     load_document,
     preprocess_page,
     recognize_page,
+    needs_straightening,
     retry_region,
     straighten_page,
     suspicion_flags,
@@ -512,10 +513,26 @@ class OCRReviewApp:
         ):
             return
         detection = detect_page_lines(page)
+        if needs_straightening(detection) and messagebox.askyesno(
+            "Straighten the photo first?",
+            f"The page is tilted {detection.skew_degrees:+.1f} degrees and its lines bend by up to "
+            f"{detection.curvature_lines:.1f} line spacings. Line boxes are rectangles, so they fit "
+            "much better on a straightened page.\n\nStraighten the photo now (recommended)? "
+            "OCR and export will then use the straightened image.",
+        ):
+            page.regions = []  # the user already agreed to replace any boxes
+            try:
+                straighten_page(page)
+            except (OSError, ValueError) as error:
+                messagebox.showerror("Could not straighten the photo", str(error))
+                return
+            self._show_page()
+            detection = detect_page_lines(page)
+        warning_text = "".join(f"\n\nNote: {warning}" for warning in detection.warnings)
         if not detection.boxes:
             messagebox.showwarning(
                 "Automatic line detection found no lines",
-                f"{detection.message}\n\nPlease draw the text lines manually, then use Run OCR on page.",
+                f"{detection.message}{warning_text}\n\nPlease draw the text lines manually, then use Run OCR on page.",
             )
             self.status.set("Automatic line detection found no lines; manual line selection is available.")
             return
@@ -528,7 +545,8 @@ class OCRReviewApp:
                 "Detected lines need review",
                 f"{detection.message}\nEstimated confidence: {detection.confidence:.0%}.\n\n"
                 "Remove, redraw or add boxes where needed, then use Run OCR on page. "
-                "For a tilted or curved phone photo: Clear page boxes, Straighten photo, then detect again.",
+                "For a tilted or curved phone photo: Clear page boxes, Straighten photo, then detect again."
+                + warning_text,
             )
             self.status.set(f"Detected lines need review (confidence {detection.confidence:.0%}).")
             return
@@ -536,7 +554,7 @@ class OCRReviewApp:
         if messagebox.askyesno(
             "Review detected lines",
             f"{detection.message}\nEstimated confidence: {detection.confidence:.0%}.\n\n"
-            "Run OCR now? Choose No to inspect or correct the boxes first.",
+            "Run OCR now? Choose No to inspect or correct the boxes first." + warning_text,
         ):
             self._run_page_ocr()
 

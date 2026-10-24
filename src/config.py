@@ -73,3 +73,14 @@ APP_DECODER_CHOICES: tuple[str, ...] = (
     "beam4_penalty",
 )
 APP_DEFAULT_DECODER = APP_DECODER_CHOICES[0]
+
+
+# Word-level review flags (spec B1). A word is highlighted as doubtful when its
+# confidence (lowest token probability) is below the threshold; the first word
+# of a line gets a lower threshold because it scores low even when correct.
+# Calibrated with scripts/tune_word_confidence.py on 500 validation lines
+# (best_model, APP_DEFAULT_DECODER; fitted on 250 lines, reported on the other
+# 250: 9.5% of correct words flagged, 60.4% of wrong words caught).
+# Re-run the tuning after any retrain or decoder change.
+DOUBTFUL_FIRST_WORD_THRESHOLD = 0.24
+DOUBTFUL_WORD_THRESHOLD = 0.45

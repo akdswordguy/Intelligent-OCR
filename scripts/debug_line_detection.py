@@ -59,7 +59,9 @@ def main() -> None:
         overlay.save(output)
         print(
             f"Page {page.page_number}{note}: {len(detection.boxes)} line(s), confidence {detection.confidence:.2f}, "
-            f"paragraph breaks before {sorted(detection.paragraph_breaks)}\n  {detection.message}\n  Saved {output}"
+            f"paragraph breaks before {sorted(detection.paragraph_breaks)}\n  {detection.message}\n"
+            + "".join(f"  WARNING: {warning}\n" for warning in detection.warnings)
+            + f"  Saved {output}"
         )
 
 

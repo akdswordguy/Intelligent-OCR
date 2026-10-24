@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 
 import pymupdf
 from PIL import Image, ImageFilter, ImageOps
-from src.inference.line_detection import LineDetection, detect_text_lines, pad_to_line_aspect
+from src.inference.line_detection import LineDetection, detect_text_lines, needs_straightening, pad_to_line_aspect
 from src.inference.page_geometry import Rectification, rectify_page
 
 

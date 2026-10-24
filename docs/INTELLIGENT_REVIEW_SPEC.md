@@ -110,6 +110,28 @@ line. v3 adds (`src/inference/page_geometry.py`):
 All three user samples were used for tuning (dev set). Held-out samples go in
 `data/user_samples/heldout/` and are run once, untuned.
 
+Round 3 (same day): duplicate boxes are removed by row ownership (each ink
+row belongs to the overlapping box whose centre is nearest; near-duplicates
+by containment), and low-ink or edge-band boxes at the image border are
+dropped. `LineDetection` now carries `warnings`, `skew_degrees` and
+`curvature_lines`: a low-resolution warning below 30 px line height, and the
+app offers "Straighten photo" when tilt > 1° or curvature > 0.5 line spacing.
+Results: `image1` 13 boxes for 13 lines (desk edge and duplicate gone), diary
+24 boxes plus a low-resolution warning, IAM handwritten part P 99.8 / R 99.2.
+
+### B1 threshold (2026-10-24)
+`scripts/tune_word_confidence.py`: 500 random validation lines (90 writers,
+3,915 words, 24% wrong with the old `best_model`), app default decoder.
+Thresholds fitted on 250 lines, reported on the other 250.
+
+| Rule | Thresholds | Correct words flagged | Wrong words caught | Flags that are wrong |
+|---|---|---|---|---|
+| single threshold | < 0.36 | 9.7% | 53.4% | 63.8% |
+| **first word separate** (adopted) | first < 0.24, others < 0.45 | **9.5%** | **60.4%** | 67.1% |
+| beam disagreement + threshold | < 0.27, or doubtful and < 0.46 | 10.1% | 59.7% | 65.4% |
+
+Stored in `src/config.py` (`DOUBTFUL_*_THRESHOLD`); re-tune after retraining.
+
 ### Track A-2 (if needed): trained detector
 Options, in order of effort: Kraken baseline segmenter, Surya line
 detection, docTR / PaddleOCR text detection, or a small YOLO segmentation
