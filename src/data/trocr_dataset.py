@@ -1,5 +1,6 @@
 """PyTorch dataset for IAM line images and TrOCR."""
 
+import html
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -63,8 +64,9 @@ class IAMTrOCRDataset(Dataset[dict[str, torch.Tensor]]):
         raise FileNotFoundError(f"Image referenced by {self.csv_path.name} was not found: {value}. Checked: {', '.join(str(path) for path in candidates)}")
 
     def text(self, index: int) -> str:
+        """The transcript with IAM's XML entities decoded (``&quot;`` -> ``"``); the CSV is not changed."""
         value = self.data.iloc[index]["text"]
-        return "" if pd.isna(value) else str(value)
+        return "" if pd.isna(value) else html.unescape(str(value))
 
     def load_image(self, index: int) -> Image.Image:
         """The raw RGB line image, before preprocessing and augmentation."""

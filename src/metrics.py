@@ -1,5 +1,6 @@
 """OCR evaluation metrics with shared, minimal text normalization."""
 
+import html
 import re
 from collections.abc import Sequence
 
@@ -7,8 +8,12 @@ import jiwer
 
 
 def normalize_text(text: str, *, lowercase: bool = True) -> str:
-    """Collapse whitespace and, by default, case while retaining punctuation and words."""
-    collapsed = re.sub(r"\s+", " ", str(text).strip())
+    """Collapse whitespace and, by default, case while retaining punctuation and words.
+
+    HTML entities are decoded first: IAM transcripts store a quote as ``&quot;``
+    (from its XML), so a correctly read ``"`` must not count as 5 extra errors.
+    """
+    collapsed = re.sub(r"\s+", " ", html.unescape(str(text)).strip())
     return collapsed.lower() if lowercase else collapsed
 
 

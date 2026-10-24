@@ -137,6 +137,20 @@ class AugmentationTests(unittest.TestCase):
         self.assertGreater(np.asarray(first.convert("L")).mean(), 180)
 
 
+class EntityTests(unittest.TestCase):
+    def test_metrics_decode_iam_entities(self):
+        from src.metrics import compute_cer_wer
+        self.assertEqual(compute_cer_wer(["&quot;yes&quot; &amp; no"], ['"yes" & no']), (0.0, 0.0))
+
+    def test_dataset_labels_decode_entities(self):
+        from src.data.trocr_dataset import IAMTrOCRDataset
+        with tempfile.TemporaryDirectory() as name:
+            csv_path = Path(name) / "split.csv"
+            csv_path.write_text('image_path,text,writer_id,form_id,line_id\nx.png,"&quot;Hi&quot; &amp; bye",w,f,l\n', encoding="utf-8")
+            dataset = IAMTrOCRDataset(csv_path, processor=None)
+            self.assertEqual(dataset.text(0), '"Hi" & bye')
+
+
 class PreprocessingTests(unittest.TestCase):
     def test_autocontrast_grayscale_is_idempotent(self):
         once = prepare_line_image(_line_image(), "autocontrast_grayscale")
