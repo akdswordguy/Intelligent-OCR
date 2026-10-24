@@ -223,6 +223,27 @@ and measure it on a held-out part of their corrections.
 
 ---
 
+### B3 status (2026-10-25): built on B1 flags
+- `src/application/review.py`: pure review model (tested without Tk);
+  `src/application/review_editor.py`: the Tk editor; wired into `tk_app.py`.
+- Page OCR now calls `predict_with_confidence`, so every word carries its
+  confidence and beam alternatives. Doubtful words (calibrated B1
+  thresholds) are yellow. Click a highlight (or right-click any word) for the
+  menu: alternatives, Keep original, Edit…, Add to dictionary
+  (`data/user_dictionary.txt`), Ignore. The selected line's box is
+  highlighted on the page and its crop is shown above the editor; clicking a box
+  jumps to its line. F8 / Shift+F8 step through issues; issue counter;
+  Accept all / Reject all; "Raw OCR" vs "Suggested text" read-only view.
+- Typed changes inside a word are recorded as user edits (grey). Every
+  decision and its history is written to `word_review` in the review JSON.
+- Until B2 exists there are no automatic suggestions: "Accept all" keeps the
+  remaining doubtful words as read, and "Reject all" has nothing to reject.
+- Demo (old best_model): `image2.png` 6 lines, 1 doubtful word ("desar" for
+  "Dear", 1% confidence, alternatives Gear / bear / Jean), but "font" →
+  "rent" was *not* flagged. `image1.png` (medical notebook photo): 69
+  doubtful words on 14 lines; the old model mostly fails on it. Screenshots:
+  `outputs/debug/review_editor_image{1,2}_20261025.png`.
+
 ## Build order
 1. A1–A5 heuristic line detection v2 + validation-page evaluation.
 2. B1 per-word confidence (backend + tests), shown as yellow highlights only.

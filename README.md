@@ -31,7 +31,13 @@ Target: CER < 10% and WER < 10% on full validation (2,078 lines). Roadmap:
   CER 44.7%, WER 53.1%, 23.8% empty outputs (a `<s>`-loop decoding bug)
 - 32-line probe with `no_repeat_ngram_size=3`: CER 8.2%, WER 12.8%
 - MVP review app for pages and PDFs: see [docs/MVP.md](docs/MVP.md)
-- Phase 0 (hygiene): done. Next: Phase 1, fixing decoding on the existing checkpoints.
+- Phase 0 (hygiene): done. Phase 1 (decoder presets with `<s>`/`<pad>` suppression): done.
+- Phase 2 (2026-10-25): new training recipe in `scripts/train.py` (label/start-token
+  fix, warmup + decay, label smoothing, augmentation, shared preprocessing).
+  Overfit test and 32-sample smoke run pass; the real run (~32 min/epoch,
+  up to ~10.5 h) has not been started yet.
+- Review app: line detection v3 (phone photos), per-word confidence (B1) and
+  the Word-style review editor (B3). Auto-correct (B2) is next.
 
 ## Validate the loader
 

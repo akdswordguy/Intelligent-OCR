@@ -100,6 +100,36 @@ rising after epoch 1. The current `scripts/train.py` (lr 1e-5) has never been ru
   `latest_checkpoint` per run, and save the optimizer state only for the latest.
 - **Gate:** CER ≤ 5%, empty output < 1%. Expected WER: 12–20%.
 
+#### Phase 2 status (2026-10-25): implemented, smoke-tested, real run not started
+- **Label format:** `eos_start` (labels = tokens + `</s>`, decoding starts at
+  `</s>` = 2). Overfit gate (`tests/test_overfit_batch.py`, 4 train lines,
+  60 steps): greedy and beam4 **without** `<s>` suppression reproduce the
+  batch exactly (CER 0, no empties). Ablation `bos_start`: initial loss 8.30
+  vs 0.56 (it breaks the pretrained convention) and beam4 CER 20.6% after
+  overfitting. So `eos_start` is the default; the ablation is not worth a full run.
+- **IAM entities:** 7% of train lines store `"` as `&quot;`. Labels and
+  metrics now decode entities (the CSVs are unchanged). Old best_model, full
+  validation: CER 44.74% → 44.48%, WER 53.05% → 52.99% under the new metric.
+- **Memory on the 8 GB RTX 5050 laptop GPU** (measured): fp32 weights +
+  grads + AdamW state = 5.4 GB before activations. Fused AdamW + gradient
+  checkpointing, batch 4: peak 6.6–6.7 GB, 0.70 s/batch. Without
+  checkpointing the peak hits ~7.9 GB and it spills into shared memory
+  (slower). Beam search with the AdamW state on the GPU spills too (1.1–4 s
+  per line), so the state moves to CPU during validation (0.38 s/line at
+  batch 4; larger batches are slower on this card).
+- **Estimated real run:** about 27 min training + 4 min validation (500
+  lines) + 1 min saving per epoch, so about 32 min/epoch and at most ~10.5 h
+  for 20 epochs (early stopping may end sooner). Disk: about 6.1 GB
+  (best_model 1.5 GB, latest_checkpoint 1.5 GB, training_state.pt 3.1 GB).
+  Faster option, not taken: 8-bit AdamW (bitsandbytes, needs an install).
+- **32-sample smoke run:** 2 epochs, validation subset capped at 32 lines:
+  CER 16.8% → 5.9%, WER 31.9% → 11.5%, no empty outputs. Resume
+  (`--stop-after-epoch 1`, then `--resume`) restores optimizer, schedule and
+  RNG state. The evaluator reads the new `ocr_recipe.json` from the checkpoint.
+- After the run: full validation of `best_model` with the `*_suppress`
+  decoders (not `*_bos_suppress`: new labels have no leading `<s>`), then
+  set `APP_DEFAULT_DECODER` and re-tune the B1 doubtful-word thresholds.
+
 ### Phase 3: Push WER below 10%
 Try these in order, measuring each one on validation:
 1. **N-best + language-model rescoring:** take 5–10 beams per line with
