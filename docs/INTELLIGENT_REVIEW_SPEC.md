@@ -55,7 +55,9 @@ the review record keeps it.
 
 ### Results (2026-10-24, detector v2 in `src/inference/line_detection.py`)
 Validation split, 246 IAM pages, 2,078 lines, IoU 0.5
-(`outputs/evaluation/line_detection_validation_{v1,v2b}_{page,hw}_20261024.json`):
+(`outputs/evaluation/line_detection_validation_v1_{page,hw}_20261024.json`; v2b and the
+intermediate v3/v3b/v3c runs are in `outputs/evaluation/archive/2026-10-25/`;
+the current v3d results are `line_detection_validation_v3d_{page,hw}_20261024.json`):
 
 | Detector | Region | Precision | Recall | Mean / min page confidence |
 |---|---|---|---|---|
@@ -118,6 +120,8 @@ dropped. `LineDetection` now carries `warnings`, `skew_degrees` and
 app offers "Straighten photo" when tilt > 1° or curvature > 0.5 line spacing.
 Results: `image1` 13 boxes for 13 lines (desk edge and duplicate gone), diary
 24 boxes plus a low-resolution warning, IAM handwritten part P 99.8 / R 99.2.
+The low-resolution warning ("Small text…") is about OCR accuracy at that size,
+not a detection failure, and says so (2026-10-25).
 
 ### B1 threshold (2026-10-24)
 `scripts/tune_word_confidence.py`: 500 random validation lines (90 writers,

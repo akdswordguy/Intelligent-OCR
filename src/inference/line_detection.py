@@ -750,8 +750,9 @@ def detect_text_lines_v3(
     line_height_px = line_height / scale
     if line_height_px < LOW_RESOLUTION_LINE_HEIGHT:
         warnings.append(
-            f"Low resolution: text lines are only about {line_height_px:.0f} px tall "
-            f"(OCR works best at {LOW_RESOLUTION_LINE_HEIGHT}+ px). Use a closer photo or a higher-resolution scan."
+            f"Small text: lines are only about {line_height_px:.0f} px tall, so OCR accuracy may be lower "
+            f"(more misread words; it is most accurate at {LOW_RESOLUTION_LINE_HEIGHT}+ px). This is about recognition, not "
+            "line detection. For better recognition, use a closer photo or a higher-resolution scan."
         )
     curvature_lines = float(np.abs(dewarp.offsets).max()) / max(pitch, 1.0)
     if abs(skew_angle) > STRAIGHTEN_SKEW_DEGREES or curvature_lines > STRAIGHTEN_CURVATURE_LINES:

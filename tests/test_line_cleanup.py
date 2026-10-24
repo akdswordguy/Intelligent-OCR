@@ -72,8 +72,12 @@ class WarningTests(unittest.TestCase):
     def test_small_text_gets_a_low_resolution_warning(self) -> None:
         small = detect_text_lines(self._page(14))
         large = detect_text_lines(self._page(44))
-        self.assertTrue(any("Low resolution" in warning for warning in small.warnings))
-        self.assertFalse(any("Low resolution" in warning for warning in large.warnings))
+        resolution_warnings = [warning for warning in small.warnings if "Small text" in warning]
+        self.assertEqual(len(resolution_warnings), 1)
+        # The warning is about recognition quality, not a detection failure.
+        self.assertIn("OCR accuracy", resolution_warnings[0])
+        self.assertIn("not line detection", resolution_warnings[0])
+        self.assertFalse(any("Small text" in warning for warning in large.warnings))
 
     def test_tilt_above_one_degree_suggests_straightening(self) -> None:
         tilted = detect_text_lines(self._page(40, angle=3.0))
