@@ -15,7 +15,7 @@ import sys
 import time
 from pathlib import Path
 
-from PIL import Image, ImageOps
+from PIL import Image
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -24,10 +24,11 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.data.split_validation import validate_writer_independent_splits  # noqa: E402
 from src.config import DECODERS  # noqa: E402
 from src.metrics import compute_cer_wer  # noqa: E402
+from src.training.recipe import read_recipe  # noqa: E402
+from src.data.preprocessing import PREPROCESSORS, prepare_line_image as _prepare  # noqa: E402
 
 
 REPEATED_PHRASE = re.compile(r"\b([\w']+)(?:\s+\1){2,}\b", re.IGNORECASE | re.UNICODE)
-PREPROCESSORS = ("native", "autocontrast_grayscale")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -81,15 +82,6 @@ def _image_path(csv_path: Path, value: str) -> Path:
         if candidate.is_file():
             return candidate
     raise FileNotFoundError(f"Validation image was not found: {value}")
-
-
-def _prepare(image: Image.Image, name: str) -> Image.Image:
-    rgb = image.convert("RGB")
-    if name == "native":
-        return rgb
-    if name == "autocontrast_grayscale":
-        return ImageOps.autocontrast(ImageOps.grayscale(rgb)).convert("RGB")
-    raise ValueError(f"Unknown preprocessing option: {name}")
 
 
 def _format_duration(seconds: float) -> str:
@@ -175,6 +167,8 @@ def _checkpoint_signature(checkpoint_paths: dict[str, Path]) -> dict[str, dict[s
             "weight_size": stat.st_size,
             "weight_mtime_ns": stat.st_mtime_ns,
             "weight_sha256": digest.hexdigest(),
+            # Phase 2 checkpoints: label format and the preprocessing TrOCRInference applies itself.
+            "recipe": read_recipe(path),
         }
     return result
 

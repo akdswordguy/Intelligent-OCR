@@ -10,7 +10,9 @@ from PIL import Image
 from transformers import TrOCRProcessor, VisionEncoderDecoderModel
 from transformers.utils import logging
 
+from src.data.preprocessing import prepare_line_image
 from src.inference.word_confidence import LineConfidence, build_line_confidence
+from src.training.recipe import read_recipe
 
 logging.set_verbosity_error()
 
@@ -18,7 +20,14 @@ T = TypeVar("T")
 
 
 class TrOCRInference:
-    """Load a TrOCR checkpoint and run inference on a single image."""
+    """Load a TrOCR checkpoint and run inference on a single image.
+
+    Images get the preprocessing named in the checkpoint's ``ocr_recipe.json``
+    (``native`` for checkpoints made before Phase 2), and decoding starts from
+    the checkpoint's saved ``decoder_start_token_id``.
+    """
+
+    preprocessing: str = "native"
 
     def __init__(
         self,
@@ -38,13 +47,40 @@ class TrOCRInference:
             self.checkpoint_path, local_files_only=local_files_only
         ).to(self.device)
         self.model.eval()
+        self.preprocessing = str(read_recipe(self.checkpoint_path).get("preprocessing", "native"))
+        self._configure_special_tokens()
 
-        self.model.config.decoder_start_token_id = self.processor.tokenizer.cls_token_id
-        self.model.config.pad_token_id = self.processor.tokenizer.pad_token_id
-        self.model.config.eos_token_id = self.processor.tokenizer.sep_token_id
+    @classmethod
+    def from_model(
+        cls,
+        model: VisionEncoderDecoderModel,
+        processor: TrOCRProcessor,
+        *,
+        preprocessing: str,
+        device: str | torch.device | None = None,
+    ) -> "TrOCRInference":
+        """Wrap a model already in memory (e.g. during training) without copying it."""
+        inference = cls.__new__(cls)
+        inference.checkpoint_path = ""
+        inference.model = model
+        inference.processor = processor
+        inference.device = torch.device(device) if device is not None else next(model.parameters()).device
+        inference.preprocessing = preprocessing
+        inference._configure_special_tokens()
+        return inference
+
+    def _configure_special_tokens(self) -> None:
+        tokenizer = self.processor.tokenizer
+        # Old checkpoints saved start = <s> (0); Phase 2 "eos_start" checkpoints save </s> (2).
+        if self.model.config.decoder_start_token_id is None:
+            self.model.config.decoder_start_token_id = tokenizer.cls_token_id
+        self.model.config.pad_token_id = tokenizer.pad_token_id
+        self.model.config.eos_token_id = tokenizer.sep_token_id
         self.model.generation_config.decoder_start_token_id = self.model.config.decoder_start_token_id
         self.model.generation_config.pad_token_id = self.model.config.pad_token_id
         self.model.generation_config.eos_token_id = self.model.config.eos_token_id
+        # trocr-base-stage1 ships use_cache=False; the KV cache changes speed only, not the output.
+        self.model.generation_config.use_cache = True
 
     def generate_token_ids(
         self,
@@ -86,7 +122,7 @@ class TrOCRInference:
         """Shared generation path; ``generate_kwargs`` go straight to ``model.generate``."""
         if num_beams < 1 or max_new_tokens < 1 or repetition_penalty <= 0:
             raise ValueError("num_beams and max_new_tokens must be positive; repetition_penalty must be greater than zero.")
-        prepared = [image.convert("RGB") for image in images]
+        prepared = [prepare_line_image(image, self.preprocessing) for image in images]
         pixel_values = self.processor(images=prepared, return_tensors="pt")["pixel_values"].to(self.device)
         tokenizer = self.processor.tokenizer
         extra: dict[str, object] = {}

@@ -84,3 +84,32 @@ APP_DEFAULT_DECODER = APP_DECODER_CHOICES[0]
 # Re-run the tuning after any retrain or decoder change.
 DOUBTFUL_FIRST_WORD_THRESHOLD = 0.24
 DOUBTFUL_WORD_THRESHOLD = 0.45
+
+
+# Phase 2 training recipe (docs/IMPROVEMENT_PLAN.md section 4). Training and
+# inference share these through scripts/train.py, IAMTrOCRDataset and the
+# ocr_recipe.json file saved next to every new checkpoint.
+#
+# Label formats: which token starts decoding and whether labels keep the
+# tokenizer's leading <s>. "eos_start" follows the pretrained trocr-base-stage1
+# convention (decoder_start_token_id = </s> = 2, labels = tokens + </s>), so the
+# decoder never sees <s> and cannot learn the <s> <s> <s> loop. "bos_start" is
+# the ablation (start = <s>, no leading <s> in labels). "legacy" reproduces the
+# old checkpoints (start = <s>, labels = <s> tokens </s>).
+LABEL_FORMATS: dict[str, dict[str, object]] = {
+    "eos_start": {"decoder_start": "eos", "leading_bos": False},
+    "bos_start": {"decoder_start": "bos", "leading_bos": False},
+    "legacy": {"decoder_start": "bos", "leading_bos": True},
+}
+DEFAULT_LABEL_FORMAT = "eos_start"
+
+# Same preprocessing as the review app (grayscale + autocontrast).
+TRAINING_PREPROCESSING = "autocontrast_grayscale"
+
+# Per-epoch selection decoder: the Phase 1 decoder without the <s> prefix
+# (new labels have no leading <s>). Pick the final decoder on full validation.
+TRAINING_VALIDATION_DECODER = "beam4_penalty_norepeat3_suppress"
+TRAINING_VALIDATION_SUBSET = 500
+
+# Saved in every new checkpoint directory; read by TrOCRInference.
+RECIPE_FILENAME = "ocr_recipe.json"
