@@ -296,12 +296,12 @@ def split_band(profile: np.ndarray, top: int, bottom: int, pitch: float) -> list
     return [(edges[i], edges[i + 1]) for i in range(len(edges) - 1) if edges[i + 1] > edges[i]]
 
 
-def _line_box(smeared: np.ndarray, profile: np.ndarray, top: int, bottom: int, pitch: float) -> tuple[int, int, int, int] | None:
+def _line_box(smeared: np.ndarray, profile: np.ndarray, top: int, bottom: int, pitch: float, trim: float = ROW_TRIM_FRACTION) -> tuple[int, int, int, int] | None:
     band_profile = profile[top:bottom]
     peak = float(band_profile.max()) if band_profile.size else 0.0
     if peak <= 0:
         return None
-    rows = np.flatnonzero(band_profile >= peak * ROW_TRIM_FRACTION)
+    rows = np.flatnonzero(band_profile >= peak * trim)
     y0, y1 = top + int(rows[0]), top + int(rows[-1]) + 1
     segment = smeared[y0:y1]
     columns = segment.sum(axis=0)
@@ -330,7 +330,7 @@ def ink_coverage(ink: np.ndarray, boxes: list[tuple[int, int, int, int]]) -> flo
     return float((ink & covered).sum()) / total
 
 
-def detect_text_lines(image: Image.Image, binarization: str = "sauvola") -> LineDetection:
+def detect_text_lines_v2(image: Image.Image, binarization: str = "sauvola") -> LineDetection:
     """Estimate line boxes in top-to-bottom reading order (detector v2).
 
     ``binarization`` is ``"sauvola"`` (adaptive, for photos and grey paper) or
@@ -449,4 +449,228 @@ def pad_to_line_aspect(image: Image.Image, min_aspect: float = MIN_LINE_ASPECT) 
     return padded
 
 
-DETECTORS = {"v1": detect_text_lines_v1, "v2": detect_text_lines}
+DETECTORS = {"v1": detect_text_lines_v1, "v2": detect_text_lines_v2}
+
+
+# --- Detector v3 -------------------------------------------------------------
+# v2 plus phone-photo handling: fine deskew and strip dewarp on the ink mask,
+# drift-tolerant ruled-line detection, colour-based rule removal, and ruled
+# lines used as line guides when the page is ruled.
+
+RULE_MIN_LENGTH_FRACTION = 0.10
+LINE_BAND_FRACTION = 0.25
+# A band with less dark ink than this fraction of the median band is show-through or a ghost.
+GHOST_DARK_FRACTION = 0.15
+# Paper darker than this (raw grey level) means a photo rather than a flatbed scan.
+PHOTO_PAPER_LEVEL = 235
+# Ruled windows already bound each line, so trim stray rows more firmly.
+RULED_ROW_TRIM_FRACTION = 0.10
+MAX_BOX_INK_DENSITY = 0.4
+
+
+def ruled_line_bands(profile: np.ndarray, rules: list[int], spacing: float) -> list[tuple[int, int]]:
+    """Line windows from ruled-paper guides: one line per inked space between rules.
+
+    Spaces with little ink are skipped. A window reaches 0.35 of a rule
+    spacing into an empty neighbour and 0.15 into an inked one, so ascenders
+    and descenders stay inside it without swallowing the next line.
+    """
+    height = len(profile)
+    edges = [max(0, rules[0] - int(spacing))] + rules + [min(height, rules[-1] + int(spacing))]
+    bands = [(edges[i], edges[i + 1]) for i in range(len(edges) - 1) if edges[i + 1] - edges[i] >= 3]
+    amounts = np.array([float(profile[a:b].sum()) for a, b in bands])
+    if not amounts.size or amounts.max() <= 0:
+        return []
+    inked = amounts >= np.percentile(amounts, 90) * LINE_BAND_FRACTION
+    windows = []
+    for index, (top, bottom) in enumerate(bands):
+        if not inked[index]:
+            continue
+        above = index > 0 and inked[index - 1]
+        below = index < len(bands) - 1 and inked[index + 1]
+        windows.append((
+            max(0, top - int(spacing * (0.15 if above else 0.35))),
+            min(height, bottom + int(spacing * (0.15 if below else 0.35))),
+        ))
+    return windows
+
+
+def drop_faint_ink(rgb: np.ndarray, ink: np.ndarray) -> np.ndarray:
+    """Keep ink darker than halfway between the paper and typical writing.
+
+    Text showing through from the back of the page, pencil ghosts and rule
+    remnants are much lighter than the writing itself.
+    """
+    if ink.sum() < 200 or (~ink).sum() < 200:
+        return ink
+    gray = rgb.astype(np.float64).mean(axis=2)
+    paper = float(np.median(gray[~ink]))
+    writing = float(np.percentile(gray[ink], 30))
+    if paper - writing < 30:
+        return ink
+    return ink & (gray < (paper + writing) / 2)
+
+
+def _has_two_rows(profile: np.ndarray, top: int, bottom: int, line_height: float) -> bool:
+    """True when a box's profile has an inner near-empty gap, i.e. two rows of writing."""
+    segment = profile[top:bottom]
+    if segment.size < 3 or segment.max() <= 0:
+        return False
+    low = segment < segment.max() * 0.05
+    inner = low[int(len(low) * 0.2):int(len(low) * 0.8)]
+    longest = max((end - start for start, end in _runs(inner)), default=0)
+    return longest >= max(3, line_height * 0.25)
+
+
+def detect_text_lines_v3(
+    image: Image.Image,
+    binarization: str = "sauvola",
+    *,
+    use_dewarp: bool = True,
+    use_colour: bool = True,
+    use_rules: bool = True,
+) -> LineDetection:
+    """Estimate line boxes in reading order (detector v3, for scans and phone photos)."""
+    from src.inference.page_geometry import (
+        Dewarp,
+        colour_rule_cleanup,
+        estimate_dewarp,
+        estimate_skew,
+        horizontal_rule_mask,
+        rotate_mask,
+        rotate_rgb,
+        rule_grid,
+        rule_rows,
+    )
+
+    if binarization not in ("sauvola", "fixed"):
+        raise ValueError(f"Unknown binarization: {binarization}")
+    rgb_image = image.convert("RGB")
+    original_size = rgb_image.size
+    scale = min(1.0, WORK_LONG_SIDE / max(original_size))
+    if scale < 1.0:
+        rgb_image = rgb_image.resize((max(1, round(rgb_image.width * scale)), max(1, round(rgb_image.height * scale))), Image.Resampling.LANCZOS)
+    work_size = rgb_image.size
+    gray = np.asarray(ImageOps.autocontrast(ImageOps.grayscale(rgb_image)), dtype=np.uint8)
+    if min(gray.shape) < 20:
+        return LineDetection([], set(), 0.0, "The page image is too small to detect text lines.")
+    ink = sauvola_ink(gray, _odd(max(15, max(gray.shape) * 0.02))) if binarization == "sauvola" else gray < FIXED_THRESHOLD
+    rgb = np.asarray(rgb_image)
+
+    skew_angle = estimate_skew(ink)
+    if skew_angle:
+        background = tuple(int(v) for v in np.median(rgb.reshape(-1, 3), axis=0))
+        ink = rotate_mask(ink, skew_angle)
+        rgb = rotate_rgb(rgb, skew_angle, background)
+    rotated_size = (ink.shape[1], ink.shape[0])
+    height, width = ink.shape
+    ink = remove_long_runs(ink, int(height * 0.3), axis=0)
+
+    dewarp = estimate_dewarp(ink) if use_dewarp else Dewarp(np.zeros(ink.shape))
+    ink = dewarp.apply(ink)
+    rgb = dewarp.apply(rgb)
+
+    rules = horizontal_rule_mask(ink, max(20, int(width * RULE_MIN_LENGTH_FRACTION)))
+    if use_colour:
+        ink = colour_rule_cleanup(rgb, ink, rules)
+    text_ink = remove_long_runs(ink & ~rules, int(width * 0.3), axis=1)
+    dark_ink = drop_faint_ink(rgb, text_ink)
+    if float(np.median(rgb.astype(np.float64).mean(axis=2)[~text_ink])) < PHOTO_PAPER_LEVEL:
+        # Photos (grey or tinted paper): show-through and shadows would shape
+        # the bands, so segment on dark ink only.
+        text_ink = dark_ink
+    # On white-paper scans faint strokes are real writing: they shape the
+    # bands, and dark ink only decides which boxes are ghosts.
+    total_ink = int(text_ink.sum())
+    if total_ink < max(20, width * height * 0.0002):
+        return LineDetection([], set(), 0.0, "No text-like ink was found. Check the scan or draw the line boxes manually.")
+
+    smeared = smear_rows(text_ink, max(3, int(width * 0.02)))
+    raw_profile = smeared.sum(axis=1)
+    reference = float(np.percentile(raw_profile[raw_profile > 0], 95)) if np.any(raw_profile > 0) else 0.0
+    raw_bands = [(a, b) for a, b in _runs(raw_profile > reference * 0.02) if b - a >= 3]
+    if not raw_bands:
+        return LineDetection([], set(), 0.0, "Ink was found, but no plausible line shapes were detected. Draw the line boxes manually.")
+
+    text_rows = np.flatnonzero(raw_profile > reference * 0.05)
+    ruled = rule_grid(rule_rows(rules, 0.12), (int(text_rows[0]), int(text_rows[-1])), height) if use_rules and text_rows.size else None
+    if ruled is not None:
+        rows, pitch = ruled
+        line_bands = ruled_line_bands(raw_profile, rows, pitch)
+        mode = "ruled"
+        trim = RULED_ROW_TRIM_FRACTION
+    else:
+        band_heights = [b - a for a, b in raw_bands]
+        pitch = estimate_line_pitch(raw_profile, 2.0 * float(np.median(band_heights)))
+        if len(raw_bands) >= 3 and float(np.median(band_heights)) < pitch * 0.6:
+            centres = [(a + b) / 2 for a, b in raw_bands]
+            pitch = min(pitch, float(np.median(np.diff(centres))))
+        profile = _smooth(raw_profile, _odd(pitch * 0.25, 1))
+        line_bands = []
+        for top, bottom in [(a, b) for a, b in _runs(profile > reference * 0.05) if b - a >= 3]:
+            line_bands.extend(split_band(profile, top, bottom, pitch))
+        mode = "unruled"
+        trim = ROW_TRIM_FRACTION
+
+    band_ink = [int(text_ink[top:bottom].sum()) for top, bottom in line_bands]
+    band_dark = [int(dark_ink[top:bottom].sum()) for top, bottom in line_bands]
+    median_ink = float(np.median(band_ink)) if band_ink else 0.0
+    median_dark = float(np.median(band_dark)) if band_dark else 0.0
+    boxes: list[tuple[int, int, int, int]] = []
+    for (top, bottom), amount, dark in zip(line_bands, band_ink, band_dark):
+        if amount < median_ink * 0.03 or dark < median_dark * GHOST_DARK_FRACTION:
+            continue
+        box = _line_box(smeared, raw_profile, top, bottom, pitch, trim)
+        if box is None or box[2] - box[0] < max(8, pitch * 0.3):
+            continue
+        area = max(1, (box[2] - box[0]) * (box[3] - box[1]))
+        if text_ink[box[1]:box[3], box[0]:box[2]].sum() / area > MAX_BOX_INK_DENSITY:
+            continue  # solid dark blob: desk, page edge or shadow, not writing
+        boxes.append(box)
+    if not boxes:
+        return LineDetection([], set(), 0.0, "Ink was found, but no plausible line shapes were detected. Draw the line boxes manually.")
+
+    coverage = ink_coverage(dark_ink, boxes)
+    heights = [y1 - y0 for _, y0, _, y1 in boxes]
+    median_height = float(np.median(heights))
+    gaps = [max(0, boxes[i + 1][1] - boxes[i][3]) for i in range(len(boxes) - 1)]
+    paragraph_breaks = {i + 1 for i, gap in enumerate(gaps) if gap >= max(24 * scale, median_height * 2.5)}
+    line_height = min(median_height, pitch)
+    suspicious = [
+        box for box in boxes
+        if (box[3] - box[1]) > max(median_height, pitch) * 1.8
+        or (box[2] - box[0]) / max(1, box[3] - box[1]) < 1.3
+        or _has_two_rows(raw_profile, box[1], box[3], line_height)
+    ]
+    confidence = max(0.0, min(1.0, coverage * (1 - 0.6 * len(suspicious) / len(boxes))))
+
+    inverse = 1.0 / scale
+    original_boxes = []
+    for x0, y0, x1, y1 in boxes:
+        top, bottom = dewarp.source_rows((x0, y0, x1, y1))
+        ux0, uy0, ux1, uy1 = _unrotate_box((x0, max(0, top), x1, min(height, bottom)), skew_angle, work_size, rotated_size)
+        original_boxes.append((
+            max(0, int(ux0 * inverse)), max(0, int(uy0 * inverse)),
+            min(original_size[0], int(np.ceil(ux1 * inverse))), min(original_size[1], int(np.ceil(uy1 * inverse))),
+        ))
+
+    if coverage < LOW_COVERAGE:
+        message = (
+            f"About {100 * (1 - coverage):.0f}% of the ink is outside the detected lines. "
+            "Check the page and draw any missing line boxes manually."
+        )
+    elif suspicious:
+        message = (
+            f"{len(suspicious)} of {len(boxes)} boxes look like more than one line or an odd shape. "
+            "Review them; split or redraw where needed."
+        )
+    else:
+        guide = "ruled-line guides" if mode == "ruled" else "ink projections"
+        message = f"Detected {len(boxes)} line(s) using {guide} ({coverage:.0%} of the ink covered). Review the boxes before OCR."
+    return LineDetection(original_boxes, paragraph_breaks, confidence, message)
+
+
+DETECTORS["v3"] = detect_text_lines_v3
+
+# The detector used by the app, page OCR and evaluation defaults.
+detect_text_lines = detect_text_lines_v3

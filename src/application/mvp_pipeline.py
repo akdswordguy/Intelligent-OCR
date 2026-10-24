@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 import pymupdf
 from PIL import Image, ImageFilter, ImageOps
 from src.inference.line_detection import LineDetection, detect_text_lines, pad_to_line_aspect
+from src.inference.page_geometry import Rectification, rectify_page
 
 
 SUPPORTED_INPUTS = {".jpg", ".jpeg", ".png", ".pdf"}
@@ -165,6 +166,26 @@ def is_page_sized_region(page: DocumentPage, region: LineRegion) -> bool:
 def detect_page_lines(page: DocumentPage) -> LineDetection:
     """Return estimated line regions without changing page state."""
     return detect_text_lines(page.image)
+
+
+def straighten_page(page: DocumentPage) -> Rectification:
+    """Replace a photo page with its deskewed, dewarped version before any boxes exist.
+
+    Line boxes are axis-aligned rectangles, which only fit the writing once the
+    page is straight. Refused after boxes are drawn or OCR has run, so stored
+    coordinates and raw OCR always refer to the image that is shown and exported.
+    """
+    if page.recognized or page.regions:
+        raise ValueError("Straighten the photo before drawing line boxes or running OCR. Clear the page boxes first.")
+    old_width, old_height = page.image.size
+    straightened, rectification = rectify_page(page.image)
+    page.image = straightened
+    # Keep the exported page's points-per-pixel unchanged when rotation enlarges the canvas.
+    page.page_size_points = (
+        page.page_size_points[0] * straightened.width / old_width,
+        page.page_size_points[1] * straightened.height / old_height,
+    )
+    return rectification
 
 
 def apply_detected_lines(page: DocumentPage, detection: LineDetection) -> None:

@@ -23,6 +23,7 @@ from src.application.mvp_pipeline import (
     preprocess_page,
     recognize_page,
     retry_region,
+    straighten_page,
     suspicion_flags,
 )
 from src.config import APP_DECODER_CHOICES, APP_DEFAULT_DECODER, DECODERS
@@ -80,7 +81,8 @@ class OCRReviewApp:
         ttk.Button(toolbar, text="Undo last line box", command=self._undo_region).pack(side=tk.LEFT, padx=(12, 0))
         ttk.Button(toolbar, text="Remove selected box", command=self._remove_selected_region).pack(side=tk.LEFT, padx=(4, 0))
         ttk.Button(toolbar, text="Clear page boxes", command=self._clear_regions).pack(side=tk.LEFT, padx=(4, 0))
-        ttk.Button(toolbar, text="Auto-detect lines and run OCR", command=self._auto_detect_and_run).pack(side=tk.LEFT, padx=(12, 0))
+        ttk.Button(toolbar, text="Straighten photo", command=self._straighten_page).pack(side=tk.LEFT, padx=(12, 0))
+        ttk.Button(toolbar, text="Auto-detect lines and run OCR", command=self._auto_detect_and_run).pack(side=tk.LEFT, padx=(4, 0))
         ttk.Button(toolbar, text="Run OCR on page", command=self._run_page_ocr).pack(side=tk.LEFT, padx=(12, 0))
         ttk.Button(toolbar, text="Read whole image as one line", command=self._read_whole_image_as_line).pack(side=tk.LEFT, padx=(4, 0))
         ttk.Label(toolbar, text="Decoder:").pack(side=tk.LEFT, padx=(12, 2))
@@ -464,6 +466,35 @@ class OCRReviewApp:
             region.raw_text = ""
             region.retries.clear()
 
+    def _straighten_page(self) -> None:
+        """Deskew and dewarp the current photo page; only before boxes or OCR exist."""
+        page = self._current_page
+        if page is None:
+            messagebox.showinfo("No document", "Open a JPG, PNG, or PDF first.")
+            return
+        if page.recognized or page.regions:
+            messagebox.showinfo(
+                "Straighten before drawing boxes",
+                "Straightening changes the page image, so it is only available before line boxes or OCR. "
+                "Use Clear page boxes first; pages with raw OCR cannot be straightened.",
+            )
+            return
+        self.root.configure(cursor="watch")
+        self.root.update_idletasks()
+        try:
+            rectification = straighten_page(page)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Could not straighten the photo", str(error))
+            return
+        finally:
+            self.root.configure(cursor="")
+        self._show_page()
+        shift = float(abs(rectification.dewarp_offsets).max()) / rectification.scale
+        self.status.set(
+            f"Page straightened: rotated {rectification.angle:.2f} degrees, curvature corrected by up to {shift:.0f} px. "
+            "OCR and export use the straightened image."
+        )
+
     def _auto_detect_and_run(self) -> None:
         page = self._current_page
         if page is None:
@@ -481,19 +512,26 @@ class OCRReviewApp:
         ):
             return
         detection = detect_page_lines(page)
-        if not detection.boxes or detection.confidence < 0.8:
-            detail = detection.message
-            if detection.boxes:
-                detail += f" Estimated confidence: {detection.confidence:.0%}."
+        if not detection.boxes:
             messagebox.showwarning(
-                "Automatic line detection needs review",
-                f"{detail}\n\nPlease draw the text lines manually, then use Run OCR on page.",
+                "Automatic line detection found no lines",
+                f"{detection.message}\n\nPlease draw the text lines manually, then use Run OCR on page.",
             )
-            self.status.set("Automatic line detection was uncertain; manual line selection is available.")
+            self.status.set("Automatic line detection found no lines; manual line selection is available.")
             return
         apply_detected_lines(page, detection)
         self.selected_region_index = None
         self._show_page()
+        if detection.confidence < 0.8:
+            # Keep the boxes so the user can fix them, but do not offer to run OCR yet.
+            messagebox.showwarning(
+                "Detected lines need review",
+                f"{detection.message}\nEstimated confidence: {detection.confidence:.0%}.\n\n"
+                "Remove, redraw or add boxes where needed, then use Run OCR on page. "
+                "For a tilted or curved phone photo: Clear page boxes, Straighten photo, then detect again.",
+            )
+            self.status.set(f"Detected lines need review (confidence {detection.confidence:.0%}).")
+            return
         self.status.set(f"{detection.message} Confidence estimate: {detection.confidence:.0%}.")
         if messagebox.askyesno(
             "Review detected lines",

@@ -24,3 +24,6 @@ models/*
 # Datasets: raw IAM, processed line crops and split CSVs are never committed
 /data/
 /processed_dataset/
+
+# Claude Code agent worktrees
+.claude/worktrees/

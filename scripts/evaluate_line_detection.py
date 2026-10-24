@@ -136,7 +136,7 @@ def _match(
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--split", choices=("validation", "test"), default="validation")
-    parser.add_argument("--detector", choices=tuple(DETECTORS), default="v2")
+    parser.add_argument("--detector", choices=tuple(DETECTORS), default="v3")
     parser.add_argument("--crop-to-handwriting", action="store_true", help="Detect on the handwritten part only (no printed header).")
     parser.add_argument("--output", type=Path, required=True, help="New JSON path; existing results are never overwritten.")
     parser.add_argument("--debug-dir", type=Path, default=None, help="Optional new folder for overlay PNGs.")

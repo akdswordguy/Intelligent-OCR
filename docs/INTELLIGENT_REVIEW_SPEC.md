@@ -77,6 +77,39 @@ Validation split, 246 IAM pages, 2,078 lines, IoU 0.5
   (per-line blob masks) and seam-carving cuts.
 - Debug a real page: `scripts/debug_line_detection.py --image <file>`.
 
+### Round 2 (2026-10-24): phone photos, detector v3 (now the default)
+v2 passed IAM but failed the user's ruled notebook photos: tilted and curved
+rules survived removal, spacing was estimated from the rules at 2–3× the
+text pitch, and boxes mapped back onto a tilted photo were taller than a
+line. v3 adds (`src/inference/page_geometry.py`):
+- **Straighten first** (`rectify_page`; app button "Straighten photo"):
+  0.25° deskew plus a strip-wise dewarp field, applied to the full-resolution
+  image. Boxes are found and cropped on the straightened page, so rectangles
+  fit the writing.
+- **Ruled lines as guides:** drift-tolerant rule detection, a rule grid that
+  drops off-grid rows (box edges, page borders), interpolates rules hidden
+  under writing and handles faint ruling seen only every 2nd–3rd rule; one
+  line per inked rule space, empty spaces skipped.
+- **Colour-based rule removal** when rule and ink colours differ.
+- **Show-through:** faint ink never creates a box; on photos (paper darker
+  than grey level 235) segmentation uses dark ink only.
+- **Honest confidence:** penalises over-tall boxes, boxes with two rows of
+  writing, and ink left outside the boxes; the app keeps low-confidence
+  boxes for review instead of discarding them.
+
+| Check | v2 | v3 |
+|---|---|---|
+| IAM validation, handwritten part (P / R) | 99.5 / 99.8 | **99.8 / 99.3** |
+| IAM validation, full page (P / R) | 69.0 / 96.4 | 67.3 / 97.7 |
+| Stacked lines, 15% overlap (P / R) | 96.7 / 93.9 | **99.3 / 98.4** |
+| Stacked lines, 30% overlap (P / R) | 94.2 / 89.0 | **97.3 / 92.6** |
+| `image1.png` notebook photo | 15 boxes, mostly wrong, conf 1.00 | 15 boxes: all 13 lines, 1 desk-edge box, 1 duplicate; conf 0.84 |
+| `image.png` low-res diary photo | 34 boxes, many off-line | 25 boxes for ~27 lines, several overlapping; conf 0.68 |
+| `image2.png` clean note | 6/6 | 6/6 |
+
+All three user samples were used for tuning (dev set). Held-out samples go in
+`data/user_samples/heldout/` and are run once, untuned.
+
 ### Track A-2 (if needed): trained detector
 Options, in order of effort: Kraken baseline segmenter, Surya line
 detection, docTR / PaddleOCR text detection, or a small YOLO segmentation
