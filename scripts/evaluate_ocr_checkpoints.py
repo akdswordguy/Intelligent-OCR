@@ -22,17 +22,12 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.data.split_validation import validate_writer_independent_splits  # noqa: E402
+from src.config import DECODERS  # noqa: E402
 from src.metrics import compute_cer_wer  # noqa: E402
 
 
 REPEATED_PHRASE = re.compile(r"\b([\w']+)(?:\s+\1){2,}\b", re.IGNORECASE | re.UNICODE)
 PREPROCESSORS = ("native", "autocontrast_grayscale")
-DECODERS = {
-    "greedy": {"num_beams": 1, "repetition_penalty": 1.0, "no_repeat_ngram_size": 0, "length_penalty": 1.0},
-    "beam4": {"num_beams": 4, "repetition_penalty": 1.0, "no_repeat_ngram_size": 0, "length_penalty": 1.0},
-    "beam4_penalty": {"num_beams": 4, "repetition_penalty": 1.15, "no_repeat_ngram_size": 0, "length_penalty": 1.0},
-    "beam4_penalty_norepeat3": {"num_beams": 4, "repetition_penalty": 1.15, "no_repeat_ngram_size": 3, "length_penalty": 1.0},
-}
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -274,6 +269,7 @@ def _complete_configuration(
     predictions = [item["prediction"] for item in prediction_rows]
     references = [str(item.get("text") or "") for item in rows]
     cer, wer = compute_cer_wer(references, predictions)
+    strict_cer, strict_wer = compute_cer_wer(references, predictions, strict=True)
     sample_count = len(predictions)
     decoder_options = DECODERS[decoder_name]
     summary: dict[str, object] = {
@@ -286,6 +282,8 @@ def _complete_configuration(
         **decoder_options,
         "cer": cer,
         "wer": wer,
+        "strict_cer": strict_cer,
+        "strict_wer": strict_wer,
         "empty_output_rate": sum(not item.strip() for item in predictions) / sample_count,
         "repeated_phrase_rate": sum(bool(REPEATED_PHRASE.search(item)) for item in predictions) / sample_count,
     }

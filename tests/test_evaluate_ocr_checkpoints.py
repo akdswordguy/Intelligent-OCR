@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from src.config import DECODERS
 from scripts.evaluate_ocr_checkpoints import (
     _assert_manifest_compatible,
     _load_partial_predictions,
@@ -37,7 +38,7 @@ class EvaluationCheckpointTests(unittest.TestCase):
         default_args = parse_args([])
         self.assertEqual(
             _selected_names(default_args, {"best_model", "latest_checkpoint"}),
-            (["best_model", "latest_checkpoint"], ["native", "autocontrast_grayscale"], ["greedy", "beam4", "beam4_penalty", "beam4_penalty_norepeat3"]),
+            (["best_model", "latest_checkpoint"], ["native", "autocontrast_grayscale"], list(DECODERS)),
         )
 
     def test_resume_manifest_requires_exact_compatibility(self) -> None:

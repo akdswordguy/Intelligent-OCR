@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Sequence, Union
+from typing import Any, Sequence, Union
 
 import torch
 from PIL import Image
@@ -42,31 +42,32 @@ class TrOCRInference:
         self.model.generation_config.pad_token_id = self.model.config.pad_token_id
         self.model.generation_config.eos_token_id = self.model.config.eos_token_id
 
-    def predict_image(
+    def generate_token_ids(
         self,
-        image: Union[str, Path, Image.Image],
+        images: Sequence[Image.Image],
         *,
         num_beams: int = 4,
         repetition_penalty: float = 1.15,
         no_repeat_ngram_size: int = 0,
         max_new_tokens: int = 128,
         length_penalty: float = 1.0,
-    ) -> str:
-        """Recognize text from a single image file or PIL image object."""
+        suppress_special: bool = False,
+        bos_prefix: bool = False,
+    ) -> torch.Tensor:
+        """Generate raw token ids, including special tokens, for one image batch."""
         if num_beams < 1 or max_new_tokens < 1 or repetition_penalty <= 0:
             raise ValueError("num_beams and max_new_tokens must be positive; repetition_penalty must be greater than zero.")
-        if isinstance(image, Image.Image):
-            rgb_image = image.convert("RGB")
-        else:
-            with Image.open(image) as loaded_image:
-                rgb_image = loaded_image.convert("RGB")
-
-        inputs = self.processor(images=rgb_image, return_tensors="pt")
-
-        pixel_values = inputs["pixel_values"].to(self.device)
-
+        prepared = [image.convert("RGB") for image in images]
+        pixel_values = self.processor(images=prepared, return_tensors="pt")["pixel_values"].to(self.device)
+        tokenizer = self.processor.tokenizer
+        extra: dict[str, object] = {}
+        if suppress_special:
+            extra["suppress_tokens"] = [tokenizer.bos_token_id, tokenizer.pad_token_id]
+        if bos_prefix:
+            prefix = [self.model.generation_config.decoder_start_token_id, tokenizer.bos_token_id]
+            extra["decoder_input_ids"] = torch.tensor([prefix] * len(prepared), device=self.device)
         with torch.inference_mode():
-            generated_ids = self.model.generate(
+            return self.model.generate(
                 pixel_values=pixel_values,
                 num_beams=num_beams,
                 max_new_tokens=max_new_tokens,
@@ -74,49 +75,43 @@ class TrOCRInference:
                 no_repeat_ngram_size=no_repeat_ngram_size,
                 length_penalty=length_penalty,
                 early_stopping=num_beams > 1,
+                **extra,
             )
 
-        recognized_text = self.processor.batch_decode(generated_ids, skip_special_tokens=True)[0]
-        return recognized_text.strip()
+    def predict_image(
+        self,
+        image: Union[str, Path, Image.Image],
+        **decoder_options: Any,
+    ) -> str:
+        """Recognize text from a single image file or PIL image object."""
+        if isinstance(image, Image.Image):
+            rgb_image = image.convert("RGB")
+        else:
+            with Image.open(image) as loaded_image:
+                rgb_image = loaded_image.convert("RGB")
+        return self.predict_images([rgb_image], batch_size=1, **decoder_options)[0]
 
     def predict_images(
         self,
         images: Sequence[Image.Image],
         *,
         batch_size: int = 4,
-        num_beams: int = 4,
-        repetition_penalty: float = 1.15,
-        no_repeat_ngram_size: int = 0,
-        max_new_tokens: int = 128,
-        length_penalty: float = 1.0,
+        **decoder_options: Any,
     ) -> list[str]:
         """Recognize an ordered image batch with conservative OOM backoff.
 
         The returned list always has the same order as ``images``. A CUDA OOM
         retries the failed chunk at half its size, down to one image, without
-        changing model weights or the process environment.
+        changing model weights or the process environment. ``decoder_options``
+        are the keyword arguments of ``generate_token_ids``.
         """
         if batch_size < 1:
             raise ValueError("batch_size must be positive.")
         if not images:
             return []
-        if num_beams < 1 or max_new_tokens < 1 or repetition_penalty <= 0:
-            raise ValueError("num_beams and max_new_tokens must be positive; repetition_penalty must be greater than zero.")
 
         def recognize_chunk(chunk: Sequence[Image.Image]) -> list[str]:
-            prepared = [image.convert("RGB") for image in chunk]
-            inputs = self.processor(images=prepared, return_tensors="pt")
-            pixel_values = inputs["pixel_values"].to(self.device)
-            with torch.inference_mode():
-                generated_ids = self.model.generate(
-                    pixel_values=pixel_values,
-                    num_beams=num_beams,
-                    max_new_tokens=max_new_tokens,
-                    repetition_penalty=repetition_penalty,
-                    no_repeat_ngram_size=no_repeat_ngram_size,
-                    length_penalty=length_penalty,
-                    early_stopping=num_beams > 1,
-                )
+            generated_ids = self.generate_token_ids(chunk, **decoder_options)
             return [text.strip() for text in self.processor.batch_decode(generated_ids, skip_special_tokens=True)]
 
         results: list[str] = []

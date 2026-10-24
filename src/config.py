@@ -1,0 +1,61 @@
+"""Shared generation presets used by evaluation, inference and training.
+
+Every preset lists all options passed to ``TrOCRInference.predict_images``:
+
+- ``suppress_special``: forbid ``<s>`` and ``<pad>`` at every generated step,
+  which stops the ``<s> <s> <s>`` loop that decodes to an empty line.
+- ``bos_prefix``: start decoding from ``[decoder_start, <s>]`` instead of
+  ``[decoder_start]``. Checkpoints trained with labels that begin with ``<s>``
+  always saw this two-token prefix during training.
+"""
+
+from __future__ import annotations
+
+
+def decoder_preset(
+    *,
+    num_beams: int = 4,
+    repetition_penalty: float = 1.0,
+    no_repeat_ngram_size: int = 0,
+    length_penalty: float = 1.0,
+    max_new_tokens: int = 128,
+    suppress_special: bool = False,
+    bos_prefix: bool = False,
+) -> dict[str, object]:
+    return {
+        "num_beams": num_beams,
+        "repetition_penalty": repetition_penalty,
+        "no_repeat_ngram_size": no_repeat_ngram_size,
+        "length_penalty": length_penalty,
+        "max_new_tokens": max_new_tokens,
+        "suppress_special": suppress_special,
+        "bos_prefix": bos_prefix,
+    }
+
+
+# Longest IAM label is 39 tokens including <s> and </s>; 64 leaves headroom
+# while cutting runaway loops short.
+PHASE1_MAX_NEW_TOKENS = 64
+
+DECODERS: dict[str, dict[str, object]] = {
+    "greedy": decoder_preset(num_beams=1),
+    "beam4": decoder_preset(),
+    "beam4_penalty": decoder_preset(repetition_penalty=1.15),
+    "beam4_penalty_norepeat3": decoder_preset(repetition_penalty=1.15, no_repeat_ngram_size=3),
+}
+
+for _bos_prefix, _tag in ((False, "suppress"), (True, "bos_suppress")):
+    DECODERS[f"beam4_{_tag}"] = decoder_preset(
+        max_new_tokens=PHASE1_MAX_NEW_TOKENS, suppress_special=True, bos_prefix=_bos_prefix
+    )
+    for _beams in (4, 5):
+        for _length_penalty, _suffix in ((0.8, "_lp08"), (1.0, ""), (1.2, "_lp12")):
+            DECODERS[f"beam{_beams}_penalty_norepeat3_{_tag}{_suffix}"] = decoder_preset(
+                num_beams=_beams,
+                repetition_penalty=1.15,
+                no_repeat_ngram_size=3,
+                length_penalty=_length_penalty,
+                max_new_tokens=PHASE1_MAX_NEW_TOKENS,
+                suppress_special=True,
+                bos_prefix=_bos_prefix,
+            )
