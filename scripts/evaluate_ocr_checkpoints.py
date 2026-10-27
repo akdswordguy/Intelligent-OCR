@@ -45,6 +45,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--validate-config", action="store_true", help="Validate CLI selections without reading data or loading a model.")
     parser.add_argument("--output-dir", type=Path, default=PROJECT_ROOT / "outputs" / "evaluation" / "validation_compare")
     parser.add_argument("--candidate-checkpoint", type=Path, default=None, help="Optional local model directory, e.g. a newly trained best_model.")
+    parser.add_argument("--nbest", type=int, default=None, help="Also save the N best beams per line with scores (<config>.nbest.jsonl) for LM rescoring; needs a decoder with at least N beams.")
     return parser.parse_args(argv)
 
 
@@ -284,6 +285,14 @@ def _complete_configuration(
         "empty_output_rate": sum(not item.strip() for item in predictions) / sample_count,
         "repeated_phrase_rate": sum(bool(REPEATED_PHRASE.search(item)) for item in predictions) / sample_count,
     }
+    if prediction_rows and "nbest" in prediction_rows[0]:
+        nbest_path = output_dir / f"{checkpoint_name}__{preprocessing}__{decoder_name}.nbest.jsonl"
+        temporary_path = nbest_path.with_name(nbest_path.name + ".tmp")
+        with temporary_path.open("w", encoding="utf-8", newline="\n") as handle:
+            for item in prediction_rows:
+                handle.write(json.dumps({key: item[key] for key in ("line_id", "reference", "nbest")}, ensure_ascii=False) + "\n")
+        temporary_path.replace(nbest_path)
+        prediction_rows = [{key: value for key, value in item.items() if key != "nbest"} for item in prediction_rows]
     _persist_configuration(output_dir, summaries, summary, prediction_rows)
     _partial_path(output_dir, key).unlink(missing_ok=True)
     return summary
@@ -297,10 +306,14 @@ def main() -> None:
         raise ValueError("--progress-every must be positive.")
     if args.batch_size < 1:
         raise ValueError("--batch-size must be positive.")
+    if args.nbest is not None and (args.nbest < 1 or any(DECODERS[name]["num_beams"] < args.nbest for name in args.decoders or DECODERS)):
+        raise ValueError("--nbest must be positive and no larger than every selected decoder's num_beams.")
     checkpoint_paths = {
         "best_model": PROJECT_ROOT / "outputs" / "checkpoints" / "best_model",
         "latest_checkpoint": PROJECT_ROOT / "outputs" / "checkpoints" / "latest_checkpoint",
     }
+    # The old latest_checkpoint was deleted (2026-10-27); only offer directories that exist.
+    checkpoint_paths = {name: path for name, path in checkpoint_paths.items() if path.is_dir()}
     if args.candidate_checkpoint is not None:
         candidate_path = args.candidate_checkpoint.expanduser().resolve()
         if candidate_path in checkpoint_paths.values():
@@ -340,6 +353,7 @@ def main() -> None:
         "checkpoints": checkpoint_metadata,
         "preprocessors": selected_preprocessors,
         "decoders": {name: DECODERS[name] for name in selected_decoders},
+        "nbest": args.nbest,
     }
     manifest_path = output_dir / "run_manifest.json"
     if output_dir.exists():
@@ -426,14 +440,15 @@ def main() -> None:
                 for row in batch_rows:
                     with Image.open(_image_path(split_path, row["image_path"])) as source:
                         batch_images.append(_prepare(source, preprocessing))
-                predictions = inference.predict_images(
-                    batch_images,
-                    batch_size=args.batch_size,
-                    **decoder_options,
-                )
+                if args.nbest is None:
+                    nbest_lists = None
+                    predictions = inference.predict_images(batch_images, batch_size=args.batch_size, **decoder_options)
+                else:
+                    nbest_lists = inference.predict_nbest(batch_images, num_hypotheses=args.nbest, batch_size=args.batch_size, **decoder_options)
+                    predictions = [str(hypotheses[0]["text"]) for hypotheses in nbest_lists]
                 if len(predictions) != len(batch_rows):
                     raise RuntimeError("Batch inference returned a different number of predictions than input rows.")
-                for row, prediction in zip(batch_rows, predictions):
+                for index, (row, prediction) in enumerate(zip(batch_rows, predictions)):
                     record = {
                         "line_id": row.get("line_id", ""),
                         "reference": str(row["text"] or ""),
@@ -441,6 +456,8 @@ def main() -> None:
                         "empty": str(not prediction.strip()),
                         "repeated_phrase": str(bool(REPEATED_PHRASE.search(prediction))),
                     }
+                    if nbest_lists is not None:
+                        record["nbest"] = nbest_lists[index]
                     config_predictions[key].append(record)
                     _append_partial_prediction(_partial_path(output_dir, key), record)
                     completed_jobs += 1

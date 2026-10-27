@@ -42,6 +42,12 @@ Target: CER < 10% and WER < 10% on full validation (2,078 lines). Roadmap:
   errors are real misreadings, so WER < 10% needs Phase 3 (LM/lexicon rescoring).
   Validation loss rose after epoch 1 (peak LR 3e-5 too high); next run
   `stage1_v3`: peak LR 1e-5, 5% warmup, 10 epochs.
+- **Phase 3 step 1 (2026-10-27): n-best + LM rescoring.** 8-best lists for full
+  validation, word trigram LMs from WikiText-103 train + IAM train transcripts
+  (`src/lm/`). Cross-fitted on writer halves: WER 12.31% → 11.26%, CER 5.32% →
+  5.22% (beam8 top-1 → rescored); punctuation ignored WER 9.94%. On lines with
+  no text overlap with IAM train, WER 13.72% → 13.05% and CER unchanged. Not
+  yet in the app; the same LM is meant for B2 auto-correct.
 - Review app: line detection v3 (phone photos), per-word confidence (B1) and
   the Word-style review editor (B3). The app now loads the Phase 2 checkpoint
   with `beam4_suppress` and re-tuned doubtful-word thresholds. Auto-correct (B2) is next.

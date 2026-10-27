@@ -177,6 +177,62 @@ class TrOCRInference:
 
         return self._run_with_backoff(images, batch_size, recognize_chunk)
 
+    def predict_nbest(
+        self,
+        images: Sequence[Image.Image],
+        *,
+        num_hypotheses: int,
+        batch_size: int = 4,
+        **decoder_options: Any,
+    ) -> list[list[dict[str, object]]]:
+        """Return the ``num_hypotheses`` best beams per image, best first, for rescoring.
+
+        Each hypothesis has ``text``, ``log_prob`` (sum of the generated tokens'
+        log-probabilities under the processed distribution, ``</s>`` included),
+        ``score`` (the beam score, ``log_prob`` divided by length**length_penalty)
+        and ``num_tokens``. The preset must use at least ``num_hypotheses`` beams.
+        """
+        num_beams = int(decoder_options.get("num_beams", 4))
+        if not 1 <= num_hypotheses <= num_beams:
+            raise ValueError(f"num_hypotheses must be between 1 and num_beams ({num_beams}).")
+        tokenizer = self.processor.tokenizer
+
+        def recognize_chunk(chunk: Sequence[Image.Image]) -> list[list[dict[str, object]]]:
+            output = self._generate(
+                chunk,
+                num_beams=num_beams,
+                repetition_penalty=decoder_options.get("repetition_penalty", 1.15),
+                no_repeat_ngram_size=decoder_options.get("no_repeat_ngram_size", 0),
+                max_new_tokens=decoder_options.get("max_new_tokens", 128),
+                length_penalty=decoder_options.get("length_penalty", 1.0),
+                suppress_special=decoder_options.get("suppress_special", False),
+                bos_prefix=decoder_options.get("bos_prefix", False),
+                num_return_sequences=num_hypotheses,
+                output_scores=True,
+                return_dict_in_generate=True,
+            )
+            transition = self.model.compute_transition_scores(
+                output.sequences, output.scores, getattr(output, "beam_indices", None) if num_beams > 1 else None,
+                normalize_logits=num_beams == 1,
+            ).cpu()
+            texts = [text.strip() for text in tokenizer.batch_decode(output.sequences, skip_special_tokens=True)]
+            prefix_length = output.sequences.shape[1] - transition.shape[1]
+            generated = output.sequences[:, prefix_length:].cpu()
+            # Positions after </s> are padding with a zero transition score.
+            lengths = (generated != tokenizer.pad_token_id).sum(dim=1).tolist()
+            log_probs = transition.sum(dim=1).tolist()
+            scores = output.sequences_scores.cpu().tolist() if getattr(output, "sequences_scores", None) is not None else log_probs
+            results = []
+            for line_index in range(len(chunk)):
+                rows = range(line_index * num_hypotheses, (line_index + 1) * num_hypotheses)
+                results.append([
+                    {"text": texts[row], "log_prob": float(log_probs[row]), "score": float(scores[row]), "num_tokens": int(lengths[row])}
+                    for row in rows
+                ])
+            return results
+
+        return self._run_with_backoff(images, batch_size, recognize_chunk)
+
     def predict_with_confidence(
         self,
         images: Sequence[Image.Image],

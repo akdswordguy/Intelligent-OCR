@@ -17,7 +17,8 @@ Target: CER < 10% and WER < 10% on full validation, then one final test run.
 
 ## Layout
 - `src/` library code: `model.py`, `metrics.py`, `data/` (dataset, split
-  checks), `inference/` (TrOCR, line detection, page OCR), `application/` (MVP app + export).
+  checks), `inference/` (TrOCR, line detection, page OCR), `application/` (MVP app + export),
+  `lm/` (word n-gram LM for rescoring and B2).
 - `scripts/` CLI entry points (train, evaluate, analyze errors, app, data prep).
 - `tests/` unittest tests (`test_*.py`). `diagnose_*`/`evaluate_*` in
   tests/ are diagnostic scripts, not tests.
@@ -77,4 +78,8 @@ reported result depends on.
 - The app uses this checkpoint (`APP_CHECKPOINT` in `src/config.py`).
 - `outputs/checkpoints/{best_model,latest_checkpoint}` are the old run
   (lr 5e-5, `<s>`-start labels; CER 44.7% from the `<s>` loop). Historical only.
-- Next: run `stage1_v3_<date>` (peak LR 1e-5, 5% warmup, 10 epochs), then Phase 3.
+- Phase 3 step 1 done: 8-best + trigram LM rescoring (`src/lm/`, WikiText-103
+  train in `data/external/`), cross-fitted WER 12.31% → 11.26%. 9.6% of
+  validation lines occur verbatim in IAM train text: always also report the
+  overlap-free subset when an LM uses IAM train text.
+- Next: run `stage1_v3_<date>` (peak LR 1e-5, 5% warmup, 10 epochs).

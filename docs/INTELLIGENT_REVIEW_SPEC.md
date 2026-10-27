@@ -198,6 +198,21 @@ raw vs auto-corrected text on validation. Auto-correct is on by default only
 if it lowers WER without raising CER. Report how often it changes a correct
 word into a wrong one (harmful edits).
 
+**LM available for B2 (2026-10-27).** Phase 3 built word trigram LMs with no
+new dependencies (`src/lm/ngram.py`, `scripts/build_ngram_lm.py`):
+`outputs/lm/wikitext103_3gram_20261027` (196 MB, 304k words) and
+`outputs/lm/iam_train_3gram_20261027` (0.75 MB). The WikiText LM loads
+memory-mapped in 0.4 s; scoring a candidate in context takes about 0.2 ms.
+B2 should use the same objects as the rescorer:
+- step 1 (beam alternatives) = the n-best rescoring score (OCR + λ·LM + β·words);
+- step 2 lexicon = `lm.in_vocab(word)`, candidates from `lm.words` (edit
+  distance ≤ 2) ranked by `lm.unigram_log_prob`;
+- step 3 context = `lm.window_log_prob(left, candidate_tokens, right)`, comparing
+  candidates for one word in the same context;
+- `MixtureLM` combines the two LMs with the same interface.
+For real user documents, prefer the WikiText LM (or a mixture weighted toward
+it): the IAM-train LM partly recalls IAM passages (see IMPROVEMENT_PLAN Phase 3).
+
 ### B3. Review interface (Tkinter, like Word)
 Replace the plain "Corrected text" box with a review editor:
 - **Three layers:** raw OCR (read-only), suggested text (auto-corrected,

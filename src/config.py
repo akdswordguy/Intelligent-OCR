@@ -47,6 +47,9 @@ DECODERS: dict[str, dict[str, object]] = {
     "beam4_penalty_norepeat3": decoder_preset(repetition_penalty=1.15, no_repeat_ngram_size=3),
 }
 
+# Phase 3 n-best lists for LM rescoring: 8 beams, all returned (evaluator --nbest 8).
+DECODERS["beam8_suppress"] = decoder_preset(num_beams=8, max_new_tokens=PHASE1_MAX_NEW_TOKENS, suppress_special=True)
+
 for _bos_prefix, _tag in ((False, "suppress"), (True, "bos_suppress")):
     DECODERS[f"beam4_{_tag}"] = decoder_preset(
         max_new_tokens=PHASE1_MAX_NEW_TOKENS, suppress_special=True, bos_prefix=_bos_prefix

@@ -201,6 +201,62 @@ Try these in order, measuring each one on validation:
    substantially worse.
 - **Gate:** WER < 10% on full validation.
 
+#### Phase 3 step 1 results (2026-10-27): n-best + word trigram LM rescoring
+- **N-best:** `scripts/evaluate_ocr_checkpoints.py --decoders beam8_suppress --nbest 8`
+  writes `*.nbest.jsonl` (8 beams per line with summed log-prob, beam score and
+  length). Full validation, `stage1_v2_20261025/best_model`: 10 min GPU.
+  Output: `outputs/evaluation/validation_nbest8_stage1_v2_20261027`.
+- **LMs** (`src/lm/ngram.py`, `scripts/build_ngram_lm.py`; interpolated
+  modified Kneser-Ney trigram in numpy, no KenLM: it needs MSVC/CMake + Boost on
+  Windows). Only allowed text: WikiText-103 *train* (192 MB zip download, only
+  `wiki.train.raw` extracted to `data/external/`; 99.7M tokens, 304k words,
+  1.8 min CPU build, 196 MB) and IAM train transcripts (83k tokens, 4.8k words).
+- **Leakage caveat found:** IAM writers copied the same LOB passages, so
+  **9.6% of validation lines occur verbatim in the train transcripts** and
+  21.6% share a 6-word sequence with them. The IAM-train LM can partly recall
+  them, which real documents won't offer. So results are also given on the
+  1,629 validation lines with no 6-word overlap ("overlap-free").
+- **Rescoring** (`scripts/rescore_nbest.py`): total = OCR log-prob + λ·LM log-prob
+  + β·LM tokens. Writers split in two seeded halves (49 each); tuned on one half
+  (min WER), reported on the other, then swapped ("cross-fitted"), so each number
+  below covers all 2,078 lines with weights not tuned on them.
+  Output: `outputs/evaluation/rescore_nbest8_stage1_v2_wiki_iam_20261027/summary.json`.
+
+  | Full validation (2,078) | CER | WER | Strict WER | WER no punct. | Lines better / worse (WER) |
+  |---|---|---|---|---|---|
+  | beam4_suppress (app default) | 5.36% | 12.43% | 12.92% | 11.07% | |
+  | beam8 top-1 (before rescoring) | 5.32% | 12.31% | 12.81% | 10.90% | |
+  | no LM, β only (control) | 5.48% | 12.39% | 12.89% | 11.05% | 48 / 67 |
+  | WikiText LM | 5.39% | 11.77% | 12.26% | 10.39% | 163 / 108 |
+  | IAM-train LM | 5.28% | 11.64% | 12.14% | 10.32% | 201 / 107 |
+  | **Mixture** (tuned weights) | **5.22%** | **11.26%** | **11.75%** | **9.94%** | 280 / 141 |
+  | oracle (best of 8) | 3.13% | 7.39% | 7.93% | 6.78% | |
+
+  | Overlap-free lines (1,629) | CER | WER | Lines better / worse (WER) |
+  |---|---|---|---|
+  | beam8 top-1 | 5.87% | 13.72% | |
+  | WikiText LM | 5.90% | 13.06% | 137 / 86 |
+  | IAM-train LM | 6.07% | 13.57% | 116 / 103 |
+  | Mixture | 6.00% | 13.05% | 192 / 132 |
+
+  Tuned weights per fold: WikiText λ 0.10/0.15, β 1.0/0.9; mixture (WikiText
+  weight, λ, β) = (0.4, 0.30, 1.6) and (0.9, 0.35, 1.9). The mixture weight is
+  unstable between halves.
+- **What was learned:**
+  1. Rescoring lowers WER by about 1 point (12.31% → 11.26%, −8.5% relative)
+     but does not reach 10%. Punctuation ignored, it just crosses it (9.94%).
+  2. On overlap-free lines the gain is about 0.7 WER points and **CER does not
+     improve** (5.87% → 5.90–6.07%). Part of the IAM-train LM gain is recall
+     of copied passages. The WikiText LM is the honest estimate for real documents.
+  3. The LM swaps near-miss non-words for real but wrong words (and rare names
+     for common words), which helps WER but costs characters. About 1 line in
+     15 gets worse.
+  4. The n-best lists hold much more (oracle WER 7.39%), so better scoring has
+     headroom; a stronger LM (4/5-gram, or distilgpt2) and an OOV/name feature
+     are the obvious next tries, then the Phase 3 ensemble.
+  5. With weights tuned on WER, CER must be watched: B2 auto-correct must not
+     raise CER (spec B2), so it should only use the LM when OCR confidence is low.
+
 ### Phase 4: Only if Phase 3 falls short
 - **TrOCR-large-stage1 with DoRA/LoRA** (rank 64–256). Full fine-tuning of
   the 558M model does not fit in 8 GB. The WACVW 2025 LoRA-vs-fine-tuning study found DoRA at rank 256
