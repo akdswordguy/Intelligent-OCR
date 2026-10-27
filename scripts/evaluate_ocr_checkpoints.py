@@ -264,6 +264,7 @@ def _complete_configuration(
     references = [str(item.get("text") or "") for item in rows]
     cer, wer = compute_cer_wer(references, predictions)
     strict_cer, strict_wer = compute_cer_wer(references, predictions, strict=True)
+    no_punct_cer, no_punct_wer = compute_cer_wer(references, predictions, ignore_punctuation=True)
     sample_count = len(predictions)
     decoder_options = DECODERS[decoder_name]
     summary: dict[str, object] = {
@@ -278,6 +279,8 @@ def _complete_configuration(
         "wer": wer,
         "strict_cer": strict_cer,
         "strict_wer": strict_wer,
+        "no_punct_cer": no_punct_cer,
+        "no_punct_wer": no_punct_wer,
         "empty_output_rate": sum(not item.strip() for item in predictions) / sample_count,
         "repeated_phrase_rate": sum(bool(REPEATED_PHRASE.search(item)) for item in predictions) / sample_count,
     }

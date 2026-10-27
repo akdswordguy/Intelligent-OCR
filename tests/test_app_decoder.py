@@ -11,7 +11,8 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.application.mvp_pipeline import DocumentPage, LineRegion, PresetRecognizer, recognize_page  # noqa: E402
-from src.config import APP_DECODER_CHOICES, APP_DEFAULT_DECODER, DECODERS  # noqa: E402
+from src.config import APP_CHECKPOINT, APP_DECODER_CHOICES, APP_DEFAULT_DECODER, DECODERS  # noqa: E402
+from src.training.recipe import read_recipe  # noqa: E402
 
 
 class RecordingBackend:
@@ -32,6 +33,17 @@ class AppDecoderTests(unittest.TestCase):
     def test_default_preset_blocks_bos_loop(self) -> None:
         options = DECODERS[APP_DEFAULT_DECODER]
         self.assertTrue(options["suppress_special"] or options["no_repeat_ngram_size"])
+
+    def test_app_presets_fit_eos_start_checkpoint(self) -> None:
+        # eos_start checkpoints never saw <s>: no <s> prefix, and <s> stays suppressed.
+        self.assertEqual(APP_DEFAULT_DECODER, "beam4_suppress")
+        for name in APP_DECODER_CHOICES:
+            self.assertTrue(DECODERS[name]["suppress_special"], name)
+            self.assertFalse(DECODERS[name]["bos_prefix"], name)
+        recipe = read_recipe(APP_CHECKPOINT)
+        if not recipe:
+            self.skipTest(f"{APP_CHECKPOINT} is not present (outputs/ is not in git).")
+        self.assertEqual(recipe["label_format"], "eos_start")
 
     def test_page_ocr_passes_preset_options(self) -> None:
         backend = RecordingBackend()

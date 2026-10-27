@@ -136,6 +136,22 @@ Thresholds fitted on 250 lines, reported on the other 250.
 
 Stored in `src/config.py` (`DOUBTFUL_*_THRESHOLD`); re-tune after retraining.
 
+### B1 threshold re-tuned for the Phase 2 model (2026-10-27)
+Same protocol (500 lines, seed 13, budget 9% of correct words), checkpoint
+`stage1_v2_20261025/best_model`, decoder `beam4_suppress`: 3,923 words, 11.5%
+wrong. The first word no longer scores low when correct (that was a quirk of
+the old `<s>`-start checkpoints), so the two thresholds are now close.
+Output: `outputs/evaluation/word_confidence_val500_budget09_stage1_v2_20261027`.
+
+| Rule | Thresholds | Correct words flagged | Wrong words caught | Flags that are wrong |
+|---|---|---|---|---|
+| single threshold | < 0.50 | 10.0% | 73.8% | 47.6% |
+| **first word separate** (adopted) | first < 0.53, others < 0.50 | **10.1%** | **75.7%** | 47.9% |
+| beam disagreement + threshold | < 0.40, or doubtful and < 0.56 | 10.4% | 75.7% | 47.2% |
+
+Catch rate rises from 60% to 76%, but fewer than half of the flags are now real
+errors, because the model makes far fewer errors overall.
+
 ### Track A-2 (if needed): trained detector
 Options, in order of effort: Kraken baseline segmenter, Surya line
 detection, docTR / PaddleOCR text detection, or a small YOLO segmentation

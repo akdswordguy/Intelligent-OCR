@@ -11,10 +11,15 @@ split (1,925 lines) at the very end.
 | best_model, full split | 2,078 | beam4 + rep. penalty 1.15 | 44.7% | 53.1% | 23.8% |
 | latest_checkpoint, full split | 2,078 | same | 48.4% | 54.1% | 28.6% |
 | best_model, 32-line probe | 32 | same | 38.5% | 55.1% | 6.3% |
-| best_model, 32-line probe | 32 | same + `no_repeat_ngram_size=3` | **8.2%** | **12.8%** | **0%** |
+| best_model, 32-line probe | 32 | same + `no_repeat_ngram_size=3` | 8.2% | 12.8% | 0% |
+| **stage1_v2_20261025/best_model** (Phase 2, epoch 1), full split | 2,078 | `beam4_suppress` | **5.36%** | **12.43%** | **0%** |
+| same | 2,078 | `beam4_penalty_norepeat3_suppress` | 5.37% | 12.44% | 0% |
 
-The checkpoints come from an old run: lr 5e-5, 3 epochs, validation loss
-rising after epoch 1. The current `scripts/train.py` (lr 1e-5) has never been run.
+The first four rows are the old checkpoints (`outputs/checkpoints/{best_model,latest_checkpoint}`:
+lr 5e-5, 3 epochs, `<s>`-start labels). Phase 2 row, `beam4_suppress`: strict
+(case-sensitive) CER 5.53%, WER 12.92%; punctuation ignored (secondary) CER
+5.24%, WER 11.07%. Source: `outputs/evaluation/validation_full_stage1_v2_20261025/summary.json`
+and `outputs/evaluation/error_analysis_stage1_v2_beam4_suppress_20261027/report.json`.
 
 ## 2. Diagnosis
 
@@ -100,7 +105,7 @@ rising after epoch 1. The current `scripts/train.py` (lr 1e-5) has never been ru
   `latest_checkpoint` per run, and save the optimizer state only for the latest.
 - **Gate:** CER ≤ 5%, empty output < 1%. Expected WER: 12–20%.
 
-#### Phase 2 status (2026-10-25): implemented, smoke-tested, real run not started
+#### Phase 2 status (2026-10-25): implemented and smoke-tested
 - **Label format:** `eos_start` (labels = tokens + `</s>`, decoding starts at
   `</s>` = 2). Overfit gate (`tests/test_overfit_batch.py`, 4 train lines,
   60 steps): greedy and beam4 **without** `<s>` suppression reproduce the
@@ -129,6 +134,52 @@ rising after epoch 1. The current `scripts/train.py` (lr 1e-5) has never been ru
 - After the run: full validation of `best_model` with the `*_suppress`
   decoders (not `*_bos_suppress`: new labels have no leading `<s>`), then
   set `APP_DEFAULT_DECODER` and re-tune the B1 doubtful-word thresholds.
+
+#### Phase 2 results (2026-10-27): run `stage1_v2_20261025`
+- **Gate: CER passed, empty passed.** Full validation (2,078 lines), best_model =
+  epoch 1, `beam4_suppress`: CER 5.36%, WER 12.43% (strict 5.53% / 12.92%),
+  0% empty, 0% repeated phrases. Gate was CER ≤ 5%: 5.36% is just above it,
+  but it is far below the overall CER < 10% target. WER 12.43% is at the low
+  end of the expected 12–20%.
+- **Decoder:** n-gram blocking no longer matters (5.37% / 12.44% with
+  `beam4_penalty_norepeat3_suppress`), because `eos_start` labels removed the
+  `<s>` loop. The app now uses `beam4_suppress` with this checkpoint
+  (`APP_CHECKPOINT` in `src/config.py`), and the B1 thresholds were re-tuned
+  (first word < 0.53, others < 0.50; see `INTELLIGENT_REVIEW_SPEC.md`).
+- **Overfitting / LR too high.** 500-line subset per epoch (`training_history.csv`):
+
+  | Epoch | LR at end | Train loss (smoothed) | Val loss | Subset CER | Subset WER |
+  |---|---|---|---|---|---|
+  | 1 | 1.5e-5 (warmup) | 2.277 | **0.543** | **5.45%** | **12.41%** |
+  | 2 | 3.0e-5 (peak) | 2.171 | 0.777 | 8.30% | 16.72% |
+  | 3 | 2.8e-5 | 2.127 | 0.651 | 6.87% | 14.37% |
+  | 4 | 2.7e-5 | 1.951 | 0.623 | 6.09% | 13.95% |
+  | 6 | 2.3e-5 | 1.754 | 0.626 | 5.87% | 13.09% |
+  | 9 | 1.8e-5 | 1.607 | 0.702 | 6.04% | 13.06% |
+
+  The best epoch was trained entirely during warmup (LR ≤ 1.5e-5). Reaching
+  the 3e-5 peak in epoch 2 damaged the model (CER 5.45% → 8.30%), and it never
+  recovered while train loss kept falling. Lesson: for trocr-base-stage1 on
+  9,350 IAM lines, a 3e-5 peak is too high; try a 1e-5 peak with short warmup.
+- **Error analysis** (`scripts/analyze_ocr_errors.py`, full validation, `beam4_suppress`;
+  strict word alignment, 16,095 reference words, 2,079 word errors):
+
+  | Word errors | Count | Share | WER points |
+  |---|---|---|---|
+  | case only (`The` → `the`) | 73 | 3.5% | 0.45 |
+  | punctuation / spacing only (`Dr` → `Dr.`, `-` dropped, `357million`) | 246 | 11.8% | 1.53 |
+  | real word errors | 1,760 | 84.7% | 10.94 |
+
+  So about 85% of word errors are real misreadings (`of`→`at`, `was`→`has`,
+  dropped short words, rare names), and even a perfect punctuation and case
+  fix would leave WER near 11%. **WER < 10% needs Phase 3** (LM/lexicon
+  rescoring or an ensemble), not normalization tricks. Secondary number,
+  punctuation ignored: WER 11.07%, CER 5.24% (`compute_cer_wer(..., ignore_punctuation=True)`:
+  apostrophes deleted, other punctuation becomes a space; the evaluator now
+  also writes `no_punct_cer` / `no_punct_wer`).
+- **Next run (`stage1_v3_20261027`):** peak LR 1e-5, 5% warmup (292 of 5,850
+  steps), 10 epochs, patience 4; everything else unchanged. Same 500-line
+  selection subset and decoder, so its history is directly comparable.
 
 ### Phase 3: Push WER below 10%
 Try these in order, measuring each one on validation:

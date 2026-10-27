@@ -30,12 +30,12 @@ from src.application.mvp_pipeline import (
 )
 from src.application.review import issue_summary, line_segments, load_user_dictionary
 from src.application.review_editor import ReviewEditor
-from src.config import APP_DECODER_CHOICES, APP_DEFAULT_DECODER, DECODERS
+from src.config import APP_CHECKPOINT, APP_DECODER_CHOICES, APP_DEFAULT_DECODER, DECODERS
 from src.inference.trocr_inference import TrOCRInference
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-CHECKPOINT_PATH = PROJECT_ROOT / "outputs" / "checkpoints" / "best_model"
+CHECKPOINT_PATH = APP_CHECKPOINT
 # "Add to dictionary" words (names etc.); never flagged as doubtful again. data/ is gitignored.
 USER_DICTIONARY_PATH = PROJECT_ROOT / "data" / "user_dictionary.txt"
 

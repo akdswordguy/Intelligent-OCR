@@ -35,8 +35,9 @@ as estimates and use the remove/draw controls to correct them before OCR.
    manual selection. Use **Fit**, **+**, and zoom controls to inspect the page.
    Clicking a box selects that line; remove selected boxes or draw replacements
    as needed. Manual selection remains available on every unrecognized page.
-3. OCR passes each line crop separately to TrOCR using the existing checkpoint
-   at `outputs/checkpoints/best_model`.
+3. OCR passes each line crop separately to TrOCR using `APP_CHECKPOINT` from
+   `src/config.py` (currently `outputs/checkpoints/stage1_v2_20261025/best_model`,
+   decoder `beam4_suppress`).
 4. Review suspicious symbols and nonalphabetic output flags against the image.
    Select a line and optionally retry it with sharpening or thresholding. Retry
    output is labeled separately and never replaces the original OCR or corrected

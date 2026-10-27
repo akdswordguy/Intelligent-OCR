@@ -19,7 +19,7 @@ from src.config import APP_DEFAULT_DECODER, DECODERS
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", help="Optionally open one JPG or PNG when the app starts.")
-    parser.add_argument("--checkpoint", type=Path, default=CHECKPOINT_PATH, help="Local TrOCR checkpoint directory; defaults to outputs/checkpoints/best_model.")
+    parser.add_argument("--checkpoint", type=Path, default=CHECKPOINT_PATH, help=f"Local TrOCR checkpoint directory; default {CHECKPOINT_PATH}.")
     parser.add_argument("--decoder", choices=sorted(DECODERS), default=APP_DEFAULT_DECODER, help=f"Decoder preset from src/config.py; default {APP_DEFAULT_DECODER}.")
     return parser.parse_args()
 

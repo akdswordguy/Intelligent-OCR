@@ -69,9 +69,12 @@ At the end of each phase, list cleanup candidates with their sizes, then
 Never delete anything under `data/`, or the only copy of a checkpoint that a
 reported result depends on.
 
-## Known state (2026-10-24)
-- Existing checkpoints come from an old run (lr 5e-5, 3 epochs).
-  Full validation with beam4 + penalty: CER 44.7%, WER 53.1%, 23.8% empty outputs.
-- A 32-line probe with `no_repeat_ngram_size=3` gives CER 8.2%, WER 12.8%:
-  the empty outputs are a `<s>`-loop decoding/label bug (see plan §2).
-- The current `scripts/train.py` has not been run yet. It still has the label/start-token issue.
+## Known state (2026-10-27)
+- Phase 2 run `outputs/checkpoints/stage1_v2_20261025` (eos_start labels,
+  peak LR 3e-5): best_model = epoch 1. Full validation, `beam4_suppress`:
+  CER 5.36%, WER 12.43%, 0% empty (strict 5.53% / 12.92%; punctuation
+  ignored WER 11.07%). It overfit after epoch 1 (LR too high).
+- The app uses this checkpoint (`APP_CHECKPOINT` in `src/config.py`).
+- `outputs/checkpoints/{best_model,latest_checkpoint}` are the old run
+  (lr 5e-5, `<s>`-start labels; CER 44.7% from the `<s>` loop). Historical only.
+- Next: run `stage1_v3_<date>` (peak LR 1e-5, 5% warmup, 10 epochs), then Phase 3.

@@ -36,9 +36,11 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(words[5].alternatives, ("fire",))
         self.assertEqual(words[1].key, "w0_1")
 
-    def test_first_word_uses_its_own_lower_threshold(self):
-        words = build_line_words(0, _line([0.3, 0.9, 0.9, 0.9, 0.9, 0.9]))
-        self.assertFalse(words[0].doubtful)  # 0.3 >= first-word threshold 0.24
+    def test_first_word_uses_its_own_threshold(self):
+        from src.config import DOUBTFUL_FIRST_WORD_THRESHOLD as first
+        above, below = first + 0.01, first - 0.01
+        self.assertFalse(build_line_words(0, _line([above, 0.9, 0.9, 0.9, 0.9, 0.9]))[0].doubtful)
+        self.assertTrue(build_line_words(0, _line([below, 0.9, 0.9, 0.9, 0.9, 0.9]))[0].doubtful)
 
     def test_user_dictionary_words_are_never_flagged(self):
         words = build_line_words(0, _line([0.9, 0.1, 0.9, 0.9, 0.9, 0.9]), user_dictionary={"Sarah"})

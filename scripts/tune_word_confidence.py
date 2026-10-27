@@ -28,7 +28,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from scripts.evaluate_ocr_checkpoints import _image_path, _prepare  # noqa: E402
-from src.config import APP_DEFAULT_DECODER, DECODERS  # noqa: E402
+from src.config import APP_CHECKPOINT, APP_DEFAULT_DECODER, DECODERS  # noqa: E402
 from src.metrics import normalize_text  # noqa: E402
 
 THRESHOLDS = np.round(np.arange(0.01, 1.0, 0.01), 2)
@@ -38,7 +38,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--lines", type=int, default=500)
     parser.add_argument("--seed", type=int, default=13)
-    parser.add_argument("--checkpoint", type=Path, default=PROJECT_ROOT / "outputs" / "checkpoints" / "best_model")
+    parser.add_argument("--checkpoint", type=Path, default=APP_CHECKPOINT)
     parser.add_argument("--decoder", choices=tuple(DECODERS), default=APP_DEFAULT_DECODER)
     parser.add_argument("--preprocessing", default="autocontrast_grayscale")
     parser.add_argument("--batch-size", type=int, default=4)

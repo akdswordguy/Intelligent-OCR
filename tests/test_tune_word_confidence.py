@@ -42,9 +42,10 @@ class RuleTests(unittest.TestCase):
 
 
 class CalibratedFlagTests(unittest.TestCase):
-    def test_calibrated_flags_use_a_lower_first_word_threshold(self) -> None:
-        line = LineConfidence("Since the Tears", -0.3, (_word("Since", 0.3), _word("the", 0.95), _word("Tears", 0.3)), ())
-        self.assertEqual(low_confidence_flags(line), [False, False, True])
+    def test_calibrated_flags_use_the_first_word_threshold(self) -> None:
+        from src.config import DOUBTFUL_FIRST_WORD_THRESHOLD as first, DOUBTFUL_WORD_THRESHOLD as other
+        words = (_word("Since", first + 0.01), _word("the", 0.95), _word("Tears", other - 0.01))
+        self.assertEqual(low_confidence_flags(LineConfidence("Since the Tears", -0.3, words, ())), [False, False, True])
 
 
 if __name__ == "__main__":

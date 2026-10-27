@@ -18,7 +18,7 @@ Raw IAM forms are in `data/raw/iam/archive/`; cropped line images and split CSVs
 
 The retired `microsoft/trocr-base-handwritten` baseline obtained CER 0.0607 and WER 0.3201 on 1,925 test samples. This is historical context only, not the independent Stage1 experiment.
 
-## Current project status (2026-10-24)
+## Current project status (2026-10-27)
 
 Target: CER < 10% and WER < 10% on full validation (2,078 lines). Roadmap:
 [docs/IMPROVEMENT_PLAN.md](docs/IMPROVEMENT_PLAN.md).
@@ -34,10 +34,17 @@ Target: CER < 10% and WER < 10% on full validation (2,078 lines). Roadmap:
 - Phase 0 (hygiene): done. Phase 1 (decoder presets with `<s>`/`<pad>` suppression): done.
 - Phase 2 (2026-10-25): new training recipe in `scripts/train.py` (label/start-token
   fix, warmup + decay, label smoothing, augmentation, shared preprocessing).
-  Overfit test and 32-sample smoke run pass; the real run (~32 min/epoch,
-  up to ~10.5 h) has not been started yet.
+  Overfit test and 32-sample smoke run pass.
+- **Phase 2 run done (2026-10-27)**, `outputs/checkpoints/stage1_v2_20261025/best_model`
+  (epoch 1). Full validation (2,078 lines), decoder `beam4_suppress`:
+  **CER 5.36%, WER 12.43%**, 0% empty; strict 5.53% / 12.92%; punctuation
+  ignored WER 11.07%. CER target met; WER target not yet. About 85% of word
+  errors are real misreadings, so WER < 10% needs Phase 3 (LM/lexicon rescoring).
+  Validation loss rose after epoch 1 (peak LR 3e-5 too high); next run
+  `stage1_v3`: peak LR 1e-5, 5% warmup, 10 epochs.
 - Review app: line detection v3 (phone photos), per-word confidence (B1) and
-  the Word-style review editor (B3). Auto-correct (B2) is next.
+  the Word-style review editor (B3). The app now loads the Phase 2 checkpoint
+  with `beam4_suppress` and re-tuned doubtful-word thresholds. Auto-correct (B2) is next.
 
 ## Validate the loader
 

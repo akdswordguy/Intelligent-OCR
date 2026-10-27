@@ -11,6 +11,9 @@ Every preset lists all options passed to ``TrOCRInference.predict_images``:
 
 from __future__ import annotations
 
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 def decoder_preset(
     *,
@@ -61,29 +64,33 @@ for _bos_prefix, _tag in ((False, "suppress"), (True, "bos_suppress")):
             )
 
 
-# Decoders offered in the desktop review app (scripts/run_ocr_app.py).
-# The default is provisional: it was best on the 32-line smoke test for the
-# current best_model. Replace it with the full-validation winner of Phase 1
-# Run A. The *_bos_suppress presets match checkpoints trained with labels that
-# start with <s>; re-check the default after the Phase 2 retrain.
+# Checkpoint loaded by the desktop review app: Phase 2 run, epoch 1 (eos_start
+# labels). Full validation, beam4_suppress: CER 5.36%, WER 12.43%, 0% empty.
+APP_CHECKPOINT = PROJECT_ROOT / "outputs" / "checkpoints" / "stage1_v2_20261025" / "best_model"
+
+# Decoders offered in the desktop review app (scripts/run_ocr_app.py). The
+# default won full validation for APP_CHECKPOINT (tied with the n-gram-blocking
+# preset, which is slower). Only *_suppress presets: eos_start checkpoints never
+# saw <s>, so the *_bos_suppress prefix and unsuppressed presets do not fit them.
 APP_DECODER_CHOICES: tuple[str, ...] = (
-    "beam5_penalty_norepeat3_bos_suppress",
-    "beam4_penalty_norepeat3_bos_suppress",
-    "beam4_penalty_norepeat3",
-    "beam4_penalty",
+    "beam4_suppress",
+    "beam4_penalty_norepeat3_suppress",
+    "beam5_penalty_norepeat3_suppress",
 )
 APP_DEFAULT_DECODER = APP_DECODER_CHOICES[0]
 
 
 # Word-level review flags (spec B1). A word is highlighted as doubtful when its
 # confidence (lowest token probability) is below the threshold; the first word
-# of a line gets a lower threshold because it scores low even when correct.
-# Calibrated with scripts/tune_word_confidence.py on 500 validation lines
-# (best_model, APP_DEFAULT_DECODER; fitted on 250 lines, reported on the other
-# 250: 9.5% of correct words flagged, 60.4% of wrong words caught).
+# of a line has its own threshold (the old checkpoints scored it low even when
+# correct; APP_CHECKPOINT does not, so the two are now close).
+# Calibrated with scripts/tune_word_confidence.py on 500 validation lines, seed
+# 13, budget 9% of correct words (APP_CHECKPOINT, APP_DEFAULT_DECODER; fitted on
+# 250 lines, reported on the other 250: 10.1% of correct words flagged, 75.7%
+# of wrong words caught). outputs/evaluation/word_confidence_val500_budget09_stage1_v2_20261027.
 # Re-run the tuning after any retrain or decoder change.
-DOUBTFUL_FIRST_WORD_THRESHOLD = 0.24
-DOUBTFUL_WORD_THRESHOLD = 0.45
+DOUBTFUL_FIRST_WORD_THRESHOLD = 0.53
+DOUBTFUL_WORD_THRESHOLD = 0.50
 
 
 # Phase 2 training recipe (docs/IMPROVEMENT_PLAN.md section 4). Training and
