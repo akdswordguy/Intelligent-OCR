@@ -98,3 +98,41 @@ open-source, on-device web app (no server). Start with Stage 1:
 Keep the Python code as the reference. Ask before downloads and long GPU jobs.
 
 ---
+
+---
+
+# Prompt 4: real-world readiness
+
+---
+
+Read CLAUDE.md and docs/REAL_WORLD_PLAN.md. The system works on IAM but
+not yet on real phone photos: line detection v3 failed the untouched
+held-out test (see the plan, section 1). Work in this order and stop to
+report after each step:
+
+1. **R0 benchmark.** Add a page-level end-to-end evaluator (detect → OCR →
+   compare with page transcripts, aligning lines so missed lines count as
+   deletions). Report detection-only, recognition on ground-truth crops,
+   and end-to-end. Run it on data/user_samples/ground_truth/ (I have
+   verified the transcripts) with the current app pipeline. For
+   ground-truth crops on my pages, draft the line boxes and show them to
+   me to confirm.
+2. **GNHK.** Check the licence in the GoodNotes/GNHK-dataset repo and tell
+   me the terms and download size before downloading. Then write a loader
+   that builds line crops from word quadrilaterals grouped by line index,
+   with writer-safe train/test splits, and evaluate the current model on
+   GNHK test lines.
+3. **Training data.** Implement photo-realistic augmentation (ruled and
+   margin lines, coloured ink, watermark, shadow, perspective, blur, JPEG,
+   low resolution, show-through) in the training dataset, with a preview
+   script that saves a grid of augmented samples for me to check. Then
+   prepare a training run mixing IAM + GNHK train (≥40% IAM per batch),
+   peak LR 1e-5, from stage1_v2 best_model. Give me the overnight command.
+4. **Trained line detector (R1).** Build the synthetic page generator and
+   a small segmentation model as described in the plan. Evaluate it against
+   v3 (and Kraken via WSL if I agree) on IAM validation pages, GNHK test and
+   my held-out pages.
+Keep the test split and held-out pages evaluation-only. Ask before any
+download, long GPU job or deletion.
+
+---
