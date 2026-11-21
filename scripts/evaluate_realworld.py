@@ -18,16 +18,27 @@ Three metrics per page and in aggregate:
   e2e         CER/WER comparing the full concatenated predicted text with the
               full GT text; a missed line counts as all its characters deleted
 
+With ``--gt-crops-dir`` a fourth metric is added for datasets that ship
+per-line crop ground truth (school_notebooks, GNHK):
+  recog_gt    CER/WER on ground-truth line crops, so the boxes are known to be
+              correct. This isolates recognition from detection: compare it
+              with ``recog`` to see how much of the error detection causes.
+
+The crops directory holds one subdirectory per page, named exactly like the
+page, with one image per written line sorted by filename, in the same reading
+order as the page ground-truth text::
+
+    <gt-crops-dir>/<page name>/0001.png, 0002.png, ...
+
+A page whose crop count differs from its ground-truth line count is an error,
+because the two could not then be paired. ``scripts/prepare_school_notebooks.py``
+writes this layout.
+
 Outputs:
   summary.json              aggregate + per-page results
   per_page.csv              per-page CER/WER table
   pages/<name>_det.png      detection overlay images
   pages/<name>_align.json   detailed line-level alignment
-
-For future datasets with per-line crop ground truth (e.g. GNHK), pass
-``--gt-crops-dir`` to compute an exact recognition-only CER/WER from crops
-whose boxes are known to be correct. Without it, the recog metric above is
-used as a proxy.
 """
 
 from __future__ import annotations
@@ -67,6 +78,23 @@ def load_gt_lines(gt_path: Path) -> list[str]:
         if stripped and not stripped.startswith("#"):
             lines.append(stripped)
     return lines
+
+
+CROP_SUFFIXES = (".png", ".jpg", ".jpeg")
+
+
+def gt_crop_paths(crops_dir: Path, name: str, expected_lines: int) -> list[Path]:
+    """Ground-truth line crops for one page, in reading order (sorted by filename)."""
+    page_dir = crops_dir / name
+    if not page_dir.is_dir():
+        raise SystemExit(f"No ground-truth crops for page {name!r}: {page_dir} is missing.")
+    paths = sorted(p for p in page_dir.iterdir() if p.suffix.lower() in CROP_SUFFIXES)
+    if len(paths) != expected_lines:
+        raise SystemExit(
+            f"Page {name!r}: {len(paths)} ground-truth crop(s) in {page_dir} but "
+            f"{expected_lines} ground-truth text line(s); they cannot be paired."
+        )
+    return paths
 
 
 # ---------------------------------------------------------------------------
@@ -179,6 +207,7 @@ def evaluate_page(
     decoder_opts: dict,
     output_dir: Path,
     batch_size: int = 4,
+    gt_crops_dir: Path | None = None,
 ) -> dict:
     """Run detection + recognition on one page and return a results dict."""
     with Image.open(image_path) as src:
@@ -206,6 +235,16 @@ def evaluate_page(
     else:
         det_texts = []
 
+    # --- Recognition on ground-truth crops (boxes known correct) ---
+    gt_crop_texts: list[str] = []
+    if gt_crops_dir is not None:
+        gt_crops = []
+        for crop_path in gt_crop_paths(gt_crops_dir, name, len(gt_lines)):
+            with Image.open(crop_path) as src:
+                gt_crops.append(preprocess_page(pad_to_line_aspect(src.convert("RGB"))))
+        if gt_crops:
+            gt_crop_texts = inference.predict_images(gt_crops, batch_size=batch_size, **decoder_opts)
+
     # --- Order-preserving alignment ---
     alignment = align_lines(gt_lines, det_texts)
 
@@ -218,6 +257,11 @@ def evaluate_page(
     recog_cer, recog_wer = 0.0, 0.0
     if matched_gt:
         recog_cer, recog_wer = compute_cer_wer(matched_gt, matched_det)
+
+    # Recognition on ground-truth crops: paired one-to-one, so no alignment needed.
+    recog_gt_cer, recog_gt_wer = (
+        compute_cer_wer(gt_lines, gt_crop_texts) if gt_crop_texts else (0.0, 0.0)
+    )
 
     # End-to-end: full page text comparison (missed lines count as deletions).
     e2e_cer, e2e_wer = compute_cer_wer(
@@ -233,6 +277,7 @@ def evaluate_page(
                 "name": name,
                 "gt_lines": gt_lines,
                 "det_lines": det_texts,
+                "gt_crop_lines": gt_crop_texts,
                 "detection_message": detection.message,
                 "alignment": [{"action": a, "gt": g, "det": d} for a, g, d in alignment],
             },
@@ -254,6 +299,9 @@ def evaluate_page(
         "extra_lines": n_extra,
         "recog_cer": round(recog_cer, 4),
         "recog_wer": round(recog_wer, 4),
+        "recog_gt_cer": round(recog_gt_cer, 4),
+        "recog_gt_wer": round(recog_gt_wer, 4),
+        "gt_crop_count": len(gt_crop_texts),
         "e2e_cer": round(e2e_cer, 4),
         "e2e_wer": round(e2e_wer, 4),
         "overlay_path": str(overlay_path),
@@ -275,6 +323,8 @@ def _aggregate_metrics(
     all_det_joined: list[str] = []
     matched_gt_all: list[str] = []
     matched_det_all: list[str] = []
+    gt_crop_refs: list[str] = []
+    gt_crop_preds: list[str] = []
 
     for name, _, gt_path in page_specs:
         gt_lines = load_gt_lines(gt_path)
@@ -283,6 +333,10 @@ def _aggregate_metrics(
             align_data = json.load(fh)
         all_gt_joined.append(" ".join(gt_lines))
         all_det_joined.append(" ".join(align_data["det_lines"]))
+        crop_lines = align_data.get("gt_crop_lines") or []
+        if crop_lines:
+            gt_crop_refs.extend(gt_lines)
+            gt_crop_preds.extend(crop_lines)
         for entry in align_data["alignment"]:
             if entry["action"] == "match":
                 matched_gt_all.append(entry["gt"])
@@ -292,6 +346,9 @@ def _aggregate_metrics(
     agg_recog_cer, agg_recog_wer = (
         compute_cer_wer(matched_gt_all, matched_det_all) if matched_gt_all else (0.0, 0.0)
     )
+    agg_recog_gt_cer, agg_recog_gt_wer = (
+        compute_cer_wer(gt_crop_refs, gt_crop_preds) if gt_crop_preds else (0.0, 0.0)
+    )
     return {
         "gt_lines": sum(r["gt_line_count"] for r in results),
         "det_lines": sum(r["det_line_count"] for r in results),
@@ -300,6 +357,9 @@ def _aggregate_metrics(
         "extra_lines": sum(r["extra_lines"] for r in results),
         "recog_cer": round(agg_recog_cer, 4),
         "recog_wer": round(agg_recog_wer, 4),
+        "recog_gt_cer": round(agg_recog_gt_cer, 4),
+        "recog_gt_wer": round(agg_recog_gt_wer, 4),
+        "gt_crop_lines": len(gt_crop_preds),
         "e2e_cer": round(agg_e2e_cer, 4),
         "e2e_wer": round(agg_e2e_wer, 4),
     }
@@ -334,6 +394,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="OCR inference batch size (keep 4 for 8 GB VRAM).",
     )
     parser.add_argument(
+        "--gt-crops-dir", type=Path, default=None,
+        help="Directory of ground-truth line crops (<dir>/<page>/0001.png, ...) for an "
+             "exact recognition-only CER/WER that detection cannot affect.",
+    )
+    parser.add_argument(
         "--output-dir", type=Path, required=True,
     )
     return parser.parse_args(argv)
@@ -345,6 +410,8 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit("Provide at least one --page name image gt triple.")
     if args.output_dir.exists():
         raise SystemExit(f"Output directory already exists: {args.output_dir}")
+    if args.gt_crops_dir is not None and not args.gt_crops_dir.is_dir():
+        raise SystemExit(f"Ground-truth crops directory not found: {args.gt_crops_dir}")
     args.output_dir.mkdir(parents=True)
 
     page_specs: list[tuple[str, Path, Path]] = []
@@ -367,12 +434,18 @@ def main(argv: list[str] | None = None) -> None:
         result = evaluate_page(
             name, image_path, gt_path, inference, decoder_opts,
             args.output_dir, batch_size=args.batch_size,
+            gt_crops_dir=args.gt_crops_dir,
         )
         results.append(result)
+        gt_crop_part = (
+            f"| recog_gt CER {result['recog_gt_cer']:.1%} WER {result['recog_gt_wer']:.1%} "
+            if result["gt_crop_count"] else ""
+        )
         print(
             f"det {result['det_line_count']}/{result['gt_line_count']} "
             f"matched {result['matched_lines']} missed {result['missed_lines']} extra {result['extra_lines']} "
             f"| recog CER {result['recog_cer']:.1%} WER {result['recog_wer']:.1%} "
+            f"{gt_crop_part}"
             f"| e2e CER {result['e2e_cer']:.1%} WER {result['e2e_wer']:.1%}"
         )
 
@@ -393,7 +466,7 @@ def main(argv: list[str] | None = None) -> None:
     csv_path = args.output_dir / "per_page.csv"
     fieldnames = [
         "name", "gt_lines", "det_lines", "matched", "missed", "extra",
-        "recog_cer", "recog_wer", "e2e_cer", "e2e_wer",
+        "recog_cer", "recog_wer", "recog_gt_cer", "recog_gt_wer", "e2e_cer", "e2e_wer",
     ]
     with csv_path.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=fieldnames)
@@ -404,13 +477,19 @@ def main(argv: list[str] | None = None) -> None:
                 "det_lines": r["det_line_count"], "matched": r["matched_lines"],
                 "missed": r["missed_lines"], "extra": r["extra_lines"],
                 "recog_cer": r["recog_cer"], "recog_wer": r["recog_wer"],
+                "recog_gt_cer": r["recog_gt_cer"], "recog_gt_wer": r["recog_gt_wer"],
                 "e2e_cer": r["e2e_cer"], "e2e_wer": r["e2e_wer"],
             })
 
+    agg_gt_crop_part = (
+        f"| recog_gt CER {agg['recog_gt_cer']:.1%} WER {agg['recog_gt_wer']:.1%} "
+        if agg["gt_crop_lines"] else ""
+    )
     print(
         f"\nAggregate ({len(page_specs)} pages): "
         f"det {agg['det_lines']}/{agg['gt_lines']} "
         f"| recog CER {agg['recog_cer']:.1%} WER {agg['recog_wer']:.1%} "
+        f"{agg_gt_crop_part}"
         f"| e2e CER {agg['e2e_cer']:.1%} WER {agg['e2e_wer']:.1%}"
     )
     print(f"Summary : {summary_path}")

@@ -34,14 +34,43 @@ Everything below is judged on this, plus IAM validation.
 2. **GNHK** (GoodNotes): 687 phone-camera images from Europe, North America,
    Africa and Asia; 9,363 lines; word quadrilaterals with a **line index**,
    so line crops can be built. Has markers for illegible scribbles (%SC%),
-   maths and printed text. **Check the licence in the GitHub repo
-   (GoodNotes/GNHK-dataset) before use.** Use its test split as the main
-   real-world line benchmark.
-3. **New metric: page-level end-to-end CER/WER.** Detect lines → OCR →
+   maths and printed text.
+   **Licence checked 2026-11-21: CC BY 4.0** — the repo's `LICENSE` is the full
+   Attribution 4.0 International legal code and the README says it is "free to
+   download under a CC-BY-4.0 License". No non-commercial, no-derivatives or
+   share-alike clause; attribution is the only condition, and nothing excludes
+   training a model. That is more permissive than IAM-OnDB, CVL or IMGUR5K,
+   which are all non-commercial.
+   **But the data is not obtainable right now.** The repo holds only `LICENSE`,
+   `README.md` and `gnhk_paper.pdf`; its one pointer, `goodnotes.com/gnhk/`, is
+   now a generic Goodnotes product page with no dataset, download link, terms or
+   file sizes. The 687-image / 9,363-line figures above are from the paper and
+   are unverified against any downloadable copy. **Next step: email the paper
+   authors (Alex W. C. Lee, Jonathan Chung) for the download location.** Until
+   then GNHK cannot be used, and school_notebooks_EN stands in as the real-world
+   benchmark.
+3. **school_notebooks_EN** (`ai-forever`, **MIT**, 365 MB): 90 phone photos of
+   English school notebooks, 2,484 lines, 12 writers. Downloaded 2026-11-21 to
+   `data/external/school_notebooks_en/`. Annotations are COCO but **word-level**:
+   each annotation holds one word in `attributes.translation` plus a `group_id`,
+   and that `group_id` is the line index. The separate `text_line` polygons carry
+   no text and no `group_id`, so they cannot be joined by id, and joining them
+   geometrically loses about half the words. Grouping words by `group_id`
+   reproduces the published line count exactly on all three splits.
+   **Its published split is not writer-independent:** 9 of its 10 test pages come
+   from writers that also appear in its train split (only writer 14 is unseen).
+   `scripts/prepare_school_notebooks.py` therefore defaults to re-splitting all
+   90 pages by writer, and records the leakage either way in `split_manifest.json`.
+   Small for training (~1,900 train lines against IAM's 9,350), but as a benchmark
+   it is 20+ real pages against the 3 we had.
+4. **New metric: page-level end-to-end CER/WER.** Detect lines → OCR →
    join → compare with the page transcript. Align lines by best match so
    that a missed line counts as deletions. Report detection-only,
    recognition-only (on ground-truth line crops) and end-to-end separately,
    so you know which stage to fix.
+   Built: `scripts/evaluate_realworld.py`. `--gt-crops-dir` (added 2026-11-21)
+   scores recognition on ground-truth line crops, so detection errors cannot
+   touch that number; compare it with `recog` to see how much detection costs.
 
 ## 3. Step R1: trained line detector (replaces hand-tuned v3)
 

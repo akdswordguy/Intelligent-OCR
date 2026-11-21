@@ -1,6 +1,7 @@
 """Unit tests for scripts/evaluate_realworld.py helpers."""
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -8,7 +9,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from scripts.evaluate_realworld import _char_edit_distance, align_lines, load_gt_lines
+from scripts.evaluate_realworld import (
+    _char_edit_distance,
+    align_lines,
+    gt_crop_paths,
+    load_gt_lines,
+)
 
 
 class TestCharEditDistance(unittest.TestCase):
@@ -90,9 +96,46 @@ class TestAlignLines(unittest.TestCase):
         self.assertEqual(align_lines([], []), [])
 
 
+class TestGtCropPaths(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+
+    def _page(self, name, filenames):
+        page_dir = self.root / name
+        page_dir.mkdir(parents=True)
+        for filename in filenames:
+            (page_dir / filename).write_bytes(b"")
+        return page_dir
+
+    def test_crops_are_returned_in_filename_order(self):
+        self._page("bio1", ["0003.png", "0001.png", "0002.png"])
+        paths = gt_crop_paths(self.root, "bio1", 3)
+        self.assertEqual([p.name for p in paths], ["0001.png", "0002.png", "0003.png"])
+
+    def test_jpeg_crops_are_accepted(self):
+        self._page("bio1", ["0001.jpg", "0002.jpeg"])
+        self.assertEqual(len(gt_crop_paths(self.root, "bio1", 2)), 2)
+
+    def test_non_image_files_are_ignored(self):
+        self._page("bio1", ["0001.png", "notes.txt"])
+        self.assertEqual([p.name for p in gt_crop_paths(self.root, "bio1", 1)], ["0001.png"])
+
+    def test_missing_page_directory_is_an_error(self):
+        with self.assertRaises(SystemExit):
+            gt_crop_paths(self.root, "absent", 3)
+
+    def test_crop_count_must_equal_the_ground_truth_line_count(self):
+        # Pairing crops with transcript lines is positional, so a mismatch
+        # would silently score the wrong pairs.
+        self._page("bio1", ["0001.png", "0002.png"])
+        with self.assertRaises(SystemExit):
+            gt_crop_paths(self.root, "bio1", 3)
+
+
 class TestLoadGtLines(unittest.TestCase):
     def test_skips_comments_and_blanks(self, tmp_path=None):
-        import tempfile
         content = "# This is a comment\n\nFirst line\nSecond line\n"
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".txt", encoding="utf-8", delete=False
