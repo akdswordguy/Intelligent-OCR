@@ -159,6 +159,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--val-fraction", type=float, default=0.1, help="writer_independent mode only.")
     parser.add_argument("--seed", type=int, default=42, help="Chooses which writers are held out.")
     parser.add_argument("--pad-fraction", type=float, default=0.08, help="Crop padding, as a fraction of line height.")
+    parser.add_argument("--note", default="", help="Recorded in the manifest, e.g. why this seed was frozen.")
     parser.add_argument("--limit-pages", type=int, default=None, help="Smoke-test cap on pages per split.")
     args = parser.parse_args(argv)
 
@@ -219,6 +220,7 @@ def main(argv: list[str] | None = None) -> None:
         "created": dt.datetime.now().isoformat(timespec="seconds"),
         "split_mode": args.split_mode,
         "seed": args.seed,
+        "note": args.note,
         "pad_fraction": args.pad_fraction,
         "line_grouping": "words grouped by COCO group_id (the dataset's line index)",
         "splits": split_records,

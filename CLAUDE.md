@@ -28,8 +28,11 @@ Target: CER < 10% and WER < 10% on full validation, then one final test run.
 - `outputs/checkpoints/<run>/{best_model,latest_checkpoint}`, `outputs/evaluation/<run>/`, `outputs/logs/`.
 
 ## Hard rules
-1. **Test split is sealed.** Use only validation for every decision. Run on
-   `test.csv` once, at the end, only when the user says so.
+1. **Test splits are sealed.** Use only validation for every decision. Run on
+   IAM `test.csv` once, at the end, only when the user says so. The same holds
+   for the frozen school_notebooks benchmark
+   (`data/derived/school_notebooks_en/`, seed 49, writer-independent): decide on
+   its `val` split, report on its `test` split, and never train on either.
 2. **Never modify** `data/raw/`, `data/processed/` or the split CSVs. Never
    run `scripts/prepare_iam.py` or `scripts/split_dataset.py`.
 3. **Never overwrite** a checkpoint or evaluation directory. Every run gets a

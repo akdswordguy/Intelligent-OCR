@@ -59,10 +59,26 @@ Everything below is judged on this, plus IAM validation.
    reproduces the published line count exactly on all three splits.
    **Its published split is not writer-independent:** 9 of its 10 test pages come
    from writers that also appear in its train split (only writer 14 is unseen).
-   `scripts/prepare_school_notebooks.py` therefore defaults to re-splitting all
-   90 pages by writer, and records the leakage either way in `split_manifest.json`.
-   Small for training (~1,900 train lines against IAM's 9,350), but as a benchmark
-   it is 20+ real pages against the 3 we had.
+   `scripts/prepare_school_notebooks.py` therefore re-splits all 90 pages by
+   writer, and records the leakage either way in `split_manifest.json`.
+   Small for training (1,528 train lines against IAM's 9,350), but as a benchmark
+   it is 20 real pages against the 3 we had.
+
+   **Frozen split (2026-11-21, seed 49)** — chosen by searching 200 seeds for a
+   writer-independent split with at least 2 writers in validation and a test set
+   of 20–25% of pages; 51 seeds qualified and seed 49 was the balanced one, the
+   only shape with 3 writers in both validation and test:
+
+   | Split | Pages | Lines | Writers |
+   |---|---|---|---|
+   | train | 54 | 1,528 | 01, 03, 04, 05, 08, 09 |
+   | val | 16 | 451 | 10, 11, 14 |
+   | test | 20 | 505 | 02, 06, 07 |
+
+   **This split is frozen. Validation drives every decision; test is for
+   reporting only**, on the same terms as the sealed IAM test split. With only
+   12 writers, a writer in test is a writer absent from training, so test
+   diversity was preferred over the ~200 extra training lines other seeds gave.
 4. **New metric: page-level end-to-end CER/WER.** Detect lines → OCR →
    join → compare with the page transcript. Align lines by best match so
    that a missed line counts as deletions. Report detection-only,
