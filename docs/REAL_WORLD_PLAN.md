@@ -59,13 +59,36 @@ Everything below is judged on this, plus IAM validation.
    lines holding a printed word or a `%math%` / `%SC%` / `%NA%` marker are
    dropped whole, each line is deskewed by its own tilt and cut from its word
    polygons plus an IAM-like margin, and crops taller than 2.6 word heights are
-   dropped as multi-row mistakes. Result: **train 5,006 lines (463 images), val
-   554 (52), test 1,789 (172)**, 1.4 GB under `data/derived/gnhk`.
+   dropped as multi-row mistakes, as are crops under 28 px tall. Result:
+   **train 4,830 lines (463 images), val 538 (52), test 1,701 (172)** under
+   `data/derived/gnhk`.
 
    **GNHK has no writer identifiers**, so its split is image-independent, not
    writer-independent: the same person may appear in two splits. It is
    therefore **training data only and never a benchmark**; the published test
    images are not used for training either.
+
+   **Crops are masked to their own line (2026-11-22, `src/data/line_crops.py`).**
+   A line's rectangle on a dense page always catches the lines above and below,
+   and the transcript does not mention them. Everything outside the line's own
+   word polygons (plus a margin of 14% of the word height, for the ascenders
+   and descenders the polygons clip) is replaced by the paper colour. On
+   school_notebooks this also removes struck-out words and the corrections
+   written between the lines, which the transcripts leave out too, so the crop
+   matches its label better than the rectangle did.
+
+   A line is dropped when more than 60% of its ink lies outside its polygons.
+   The threshold needed measuring rather than guessing: the median GNHK line
+   has 10% of its ink outside and the median school_notebooks line 43%, so a
+   10% rule would drop about half of GNHK and 94% of school_notebooks
+   (1,528 -> 85 lines) for a fault masking has already fixed. 0.60 keeps
+   95-96% of both and still drops crops that are mostly another line.
+   `--max-ink-outside` sets it, and both preparation scripts print the
+   survival at 0.10 / 0.20 / 0.40 / 0.60 so the choice stays visible.
+
+   **school_notebooks: only the train crops were rebuilt.** Its val and test
+   crops are the frozen benchmark and were left exactly as they were, so the
+   numbers already measured on them stay comparable.
 3. **school_notebooks_EN** (`ai-forever`, **MIT**, 365 MB): 90 phone photos of
    English school notebooks, 2,484 lines, 12 writers. Downloaded 2026-11-21 to
    `data/external/school_notebooks_en/`. Annotations are COCO but **word-level**:
@@ -155,6 +178,18 @@ In order of expected value per effort:
    first, since the processor squeezes everything into 384x384 anyway: that
    halves the loading cost (102 -> 52 ms per sample).
 
+   **Degradation is capped (2026-11-22).** A 1.5 px blur is nothing on a 120 px
+   line and illegible on a 30 px one, so the blur radius is capped at the crop
+   height / 28, motion blur needs 60 px of height, and downscaling never takes
+   the writing below 26 px. Ruled lines are drawn in the lower part of the
+   crop, where the baseline sits once a line is cut to its writing, and blended
+   towards the paper: a rule across the middle of the letters reads as a
+   strike-through, which is a different thing and one the app is meant to
+   detect. Finally `is_legible` checks that the augmented crop still has
+   ink-to-paper contrast; if it does not, the original crop is used, because a
+   transcript its picture no longer supports is a wrong label. GNHK crops
+   shorter than 28 px are dropped at preparation time for the same reason.
+
    **Done 2026-11-22: random crop margins, for the v4 run.** IAM crops are cut
    at the writing's bounding box ±10 px, so every line the model has ever seen
    was tightly boxed, and a loosely boxed line is read as something else
@@ -171,9 +206,14 @@ In order of expected value per effort:
    from frames ("I am {name}", "my name is {name}", "Dear {name},",
    "{user} is my username", "Conditions for {tech} :-", "Name: {name}") over
    Indian and international names, usernames, biology/medicine/engineering
-   vocabulary and content words, then renders them with **14 SIL Open Font
+   vocabulary and content words, then renders them with **12 SIL Open Font
    License handwriting families** from Google Fonts (`data/external/fonts`,
-   1.4 MB; Delius was dropped for looking like a print face). Each word is
+   1.2 MB; Delius, Architects Daughter and Patrick Hand were dropped for
+   reading as print faces). Lines are natural sentences ("Ask {name} for the
+   {word} notes from Friday.", "Conditions for {tech} :-"); only 8% are short
+   word runs, and a draft that repeats a word of four letters or more is
+   redrawn, since filling two slots from the same list sometimes produced
+   "process cell retinopathy process". Each word is
    drawn on its own layer with its own rotation, scale and baseline offset, ink
    and paper colours vary, and the line is cut to the writing plus an IAM-like
    margin. None of the word lists come from IAM or LOB (hard rule 5).
@@ -227,8 +267,8 @@ cannot collapse; the rest is real photos and synthetic lines.
 | Component | Lines available | Share | Lines per epoch | Seen per epoch |
 |---|---|---|---|---|
 | IAM train | 9,350 | 40% | 7,200 | 0.77x |
-| GNHK train | 5,006 | 27% | 4,860 | 0.97x |
-| school_notebooks train | 1,528 | 8% | 1,440 | 0.94x |
+| GNHK train | 4,830 | 27% | 4,860 | 1.01x |
+| school_notebooks train | 1,447 | 8% | 1,440 | 1.00x |
 | synthetic | unlimited | 25% | 4,500 | new every epoch |
 | **total** | | | **18,000** | |
 

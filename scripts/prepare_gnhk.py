@@ -35,7 +35,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.data.gnhk import build_lines, crop_line, read_words  # noqa: E402
+from src.data.gnhk import build_lines, crop_line_measured, read_words  # noqa: E402
+from src.data.line_crops import MAX_INK_OUTSIDE, REPORT_THRESHOLDS, ink_outside_fraction  # noqa: E402
 
 LICENCE = "CC-BY-4.0 (GoodNotes/GNHK-dataset; Lee, Chung and Lee, ICDAR 2021)"
 
@@ -47,6 +48,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--val-fraction", type=float, default=0.1, help="Share of the published train images held out for validation.")
     parser.add_argument("--seed", type=int, default=49, help="Same seed convention as the school_notebooks split.")
     parser.add_argument("--limit-images", type=int, default=None, help="Smoke test: only this many images per split.")
+    parser.add_argument("--no-mask-polygons", dest="mask_polygons", action="store_false",
+                        help="Keep the plain rectangle instead of masking outside the word polygons.")
+    parser.add_argument("--max-ink-outside", type=float, default=MAX_INK_OUTSIDE,
+                        help="Drop a line when more than this share of its ink lies outside its own polygons.")
+    parser.add_argument("--overwrite", action="store_true", help="Allow writing into an existing output directory.")
     return parser.parse_args(argv)
 
 
@@ -81,8 +87,16 @@ def assign_validation(images: list[Path], fraction: float, seed: int) -> set[Pat
     return held
 
 
-def write_split(images: list[Path], split: str, output: Path) -> list[dict[str, str]]:
+def write_split(
+    images: list[Path],
+    split: str,
+    output: Path,
+    mask_polygons: bool = True,
+    max_ink_outside: float = MAX_INK_OUTSIDE,
+) -> tuple[list[dict[str, str]], dict[str, int], int]:
+    """Write one split's crops; return its rows, the survival counts and how many lines were measured."""
     rows: list[dict[str, str]] = []
+    fractions: list[float] = []
     for position, image_path in enumerate(images, start=1):
         annotation = image_path.with_suffix(".json")
         if not annotation.is_file():
@@ -91,7 +105,10 @@ def write_split(images: list[Path], split: str, output: Path) -> list[dict[str, 
             page = source.convert("RGB")
         lines = build_lines(image_path.stem, read_words(annotation))
         for order, line in enumerate(lines):
-            crop = crop_line(page, line)
+            crop, outside = crop_line_measured(
+                page, line, mask_polygons=mask_polygons, max_ink_outside=max_ink_outside)
+            if outside is not None:
+                fractions.append(outside)
             if crop is None:
                 continue
             relative = Path("gt_crops") / split / image_path.stem / f"{order:04d}.png"
@@ -108,7 +125,8 @@ def write_split(images: list[Path], split: str, output: Path) -> list[dict[str, 
             })
         if position % 50 == 0:
             print(f"  {split}: {position}/{len(images)} images, {len(rows)} lines", flush=True)
-    return rows
+    survival = {f"{t:.2f}": sum(f <= t for f in fractions) for t in REPORT_THRESHOLDS}
+    return rows, survival, len(fractions)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -141,7 +159,8 @@ def main(argv: list[str] | None = None) -> None:
         "splits": {},
     }
     for split, images in splits.items():
-        rows = write_split(images, split, args.output)
+        rows, survival, measured = write_split(
+            images, split, args.output, args.mask_polygons, args.max_ink_outside)
         csv_path = args.output / "lines" / f"{split}.csv"
         csv_path.parent.mkdir(parents=True, exist_ok=True)
         with csv_path.open("w", newline="", encoding="utf-8") as handle:
@@ -151,9 +170,15 @@ def main(argv: list[str] | None = None) -> None:
         manifest["splits"][split] = {  # type: ignore[index]
             "images": len(images),
             "lines": len(rows),
+            "measured_lines": measured,
+            "lines_surviving_by_threshold": survival,
+            "masked_outside_polygons": args.mask_polygons,
+            "max_ink_outside": args.max_ink_outside,
             "regions": sorted({region(path.stem) for path in images}),
         }
         print(f"{split}: {len(images)} images, {len(rows)} line crops -> {csv_path}")
+        if measured:
+            print("  would survive: " + ", ".join(f"<={k} {v}" for k, v in survival.items()) + f" (of {measured} lines)")
 
     (args.output / "split_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(f"manifest -> {args.output / 'split_manifest.json'}")

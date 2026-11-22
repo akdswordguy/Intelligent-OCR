@@ -29,10 +29,14 @@ from pathlib import Path
 
 from PIL import Image
 
+from src.data.line_crops import MAX_INK_OUTSIDE, ink_outside_fraction, mask_outside_polygons
+
 MARKER = re.compile(r"%[A-Za-z]+%")
 HANDWRITTEN = "H"
-# Below this the crop is too small to be a usable training line.
-MIN_LINE_HEIGHT = 16
+# Below this the crop is too small to be a usable training line: the app warns
+# under 30 px of line height, and a 16 px crop of a phone photo (GNHK's
+# "Positive Bias") is unreadable to a person, so its transcript is a wrong label.
+MIN_LINE_HEIGHT = 28
 MIN_LINE_ASPECT = 1.2
 # Context kept around the word polygons before deskewing (room for the rotation).
 CROP_MARGIN = 0.25
@@ -66,7 +70,7 @@ class GNHKLine:
     text: str
     box: tuple[int, int, int, int]
     angle: float  # degrees, positive when the line runs downhill to the right
-    corners: tuple[tuple[float, float], ...]  # every word corner, in page coordinates
+    polygons: tuple[tuple[tuple[float, float], ...], ...]  # one quadrilateral per word, in page coordinates
     word_height: float  # median word polygon height, the scale of this line
 
 
@@ -158,7 +162,7 @@ def build_lines(stem: str, words: list[GNHKWord]) -> list[GNHKLine]:
                 text=" ".join(word.text.strip() for word in ordered),
                 box=box,
                 angle=angle if abs(angle) < 45 else 0.0,
-                corners=tuple(corner for word in shapely for corner in word.corners),
+                polygons=tuple(word.corners for word in shapely),
                 word_height=float(median_height),
             ))
     return sorted(lines, key=lambda line: (line.box[1], line.box[0]))
@@ -182,13 +186,38 @@ def rotate_points(
     return moved
 
 
-def crop_line(page: Image.Image, line: GNHKLine) -> Image.Image | None:
+def crop_line(
+    page: Image.Image,
+    line: GNHKLine,
+    *,
+    mask_polygons: bool = True,
+    max_ink_outside: float = MAX_INK_OUTSIDE,
+) -> Image.Image | None:
+    """The line crop alone; see ``crop_line_measured`` for the quality number too."""
+    return crop_line_measured(page, line, mask_polygons=mask_polygons, max_ink_outside=max_ink_outside)[0]
+
+
+def crop_line_measured(
+    page: Image.Image,
+    line: GNHKLine,
+    *,
+    mask_polygons: bool = True,
+    max_ink_outside: float = MAX_INK_OUTSIDE,
+) -> tuple[Image.Image | None, float | None]:
     """Deskew and cut one line crop from its word polygons.
 
     The crop follows the annotation, not the ink: the word corners are carried
     through the deskew rotation and the crop is their bounding box plus a
     margin. Finding the ink instead would pull in the neighbouring lines, which
     on a dense page sit inside any generous crop.
+
+    With ``mask_polygons`` the paper colour then replaces everything outside
+    those polygons, so a neighbouring line that reaches into the rectangle does
+    not appear in the crop at all. A line with more than ``max_ink_outside`` of
+    its ink outside its own polygons is dropped (``None``).
+
+    Returns the crop and the share of ink that lay outside the polygons before
+    masking (``None`` when the line was dropped before that could be measured).
     """
     x0, y0, x1, y1 = line.box
     margin = max(4, round((y1 - y0) * CROP_MARGIN))
@@ -196,31 +225,36 @@ def crop_line(page: Image.Image, line: GNHKLine) -> Image.Image | None:
     left, top = max(0, min(page.width, x0 - margin)), max(0, min(page.height, y0 - margin))
     right, bottom = max(0, min(page.width, x1 + margin)), max(0, min(page.height, y1 + margin))
     if right - left < 4 or bottom - top < 4:
-        return None
+        return None, None
     region = page.crop((left, top, right, bottom))
-    corners = [(x - left, y - top) for x, y in line.corners]
+    polygons = [tuple((x - left, y - top) for x, y in polygon) for polygon in line.polygons]
     if abs(line.angle) > DESKEW_DEGREES:
         source_size = region.size
         region = region.rotate(line.angle, resample=Image.Resampling.BICUBIC, expand=True,
                                fillcolor=_edge_colour(region))
-        corners = rotate_points(tuple(corners), source_size, region.size, line.angle)
+        polygons = [tuple(rotate_points(polygon, source_size, region.size, line.angle)) for polygon in polygons]
 
-    xs = [x for x, _ in corners]
-    ys = [y for _, y in corners]
+    xs = [x for polygon in polygons for x, _ in polygon]
+    ys = [y for polygon in polygons for _, y in polygon]
     pad = max(3, round((max(ys) - min(ys)) * INK_MARGIN))
     crop_box = (
         max(0, round(min(xs)) - pad), max(0, round(min(ys)) - pad),
         min(region.width, round(max(xs)) + pad), min(region.height, round(max(ys)) + pad),
     )
     if crop_box[2] - crop_box[0] < 4 or crop_box[3] - crop_box[1] < 4:
-        return None
+        return None, None
     trimmed = region.crop(crop_box)
     if trimmed.height < MIN_LINE_HEIGHT or trimmed.width < trimmed.height * MIN_LINE_ASPECT:
-        return None
+        return None, None
     if line.word_height and trimmed.height > line.word_height * MAX_LINE_HEIGHT_FACTOR:
         # Several rows ended up in one group: the crop would not match its text.
-        return None
-    return trimmed
+        return None, None
+
+    local = [tuple((x - crop_box[0], y - crop_box[1]) for x, y in polygon) for polygon in polygons]
+    outside = ink_outside_fraction(trimmed, local) if local else 0.0
+    if outside > max_ink_outside:
+        return None, outside
+    return (mask_outside_polygons(trimmed, local) if mask_polygons else trimmed), outside
 
 
 def _edge_colour(image: Image.Image) -> tuple[int, int, int]:

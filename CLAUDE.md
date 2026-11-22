@@ -88,10 +88,16 @@ reported result depends on.
   pages. Two fixes landed 2026-11-22: the app trims hand-drawn line boxes to the
   writing (`trim_box_to_ink`), and training gained crop-margin augmentation.
 - **v4 data mix is ready but not trained.** `src/data/mixture.py` combines IAM
-  train (9,350), GNHK train (5,006), school_notebooks train (1,528) and
+  train (9,350), GNHK train (4,830), school_notebooks train (1,447) and
   synthetic lines; `--mix`, `--epoch-lines`, `--photo-aug-prob` and
   `--init-checkpoint` in `scripts/train.py`. GNHK came from a mirror
   (`data/derived/gnhk`, image-independent split, training only, never a
-  benchmark). Fonts for synthesis: `data/external/fonts` (SIL OFL).
+  benchmark). Fonts for synthesis: `data/external/fonts` (12 SIL OFL families).
+- **Real-photo line crops are masked to their own line** (`src/data/line_crops.py`):
+  everything outside the annotation's word polygons becomes paper, and a line
+  with more than 60% of its ink outside them is dropped. Rebuilt 2026-11-22 for
+  GNHK (all splits) and school_notebooks **train only** - its val and test
+  crops are the frozen benchmark and were deliberately left untouched, so the
+  train crops are masked while the benchmark crops are not.
 - `--num-workers 2` is verified on this machine (spawned workers, per-worker
   augmentation seeds); the mixture needs it to stay GPU-bound.

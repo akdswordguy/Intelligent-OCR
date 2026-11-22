@@ -33,12 +33,13 @@ SPLITS = ("train", "val", "test")
 
 @dataclass(frozen=True)
 class Line:
-    """One written line: its text and the union of its word boxes."""
+    """One written line: its text, the union of its word boxes and those words' polygons."""
 
     group_id: int
     text: str
     box: tuple[int, int, int, int]
     word_count: int
+    polygons: tuple[tuple[tuple[float, float], ...], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,14 @@ class PageLines:
 
     def text(self) -> str:
         return "\n".join(line.text for line in self.lines)
+
+
+def polygon_points(segmentation: list[list[float]]) -> tuple[tuple[float, float], ...]:
+    """A COCO segmentation's points, flattened into one ring of (x, y) pairs."""
+    points: list[tuple[float, float]] = []
+    for polygon in segmentation:
+        points.extend(zip(polygon[0::2], polygon[1::2]))
+    return tuple(points)
 
 
 def polygon_box(segmentation: list[list[float]]) -> tuple[int, int, int, int]:
@@ -117,10 +126,11 @@ def parse_coco(
             if not texts:
                 continue
             box = _union([b for b, _ in boxed])
+            polygons = tuple(polygon_points(w["segmentation"]) for _, w in boxed if str(w["attributes"]["translation"]).strip())
             lines.append((
                 (box[1] + box[3]) / 2,
                 box[0],
-                Line(group_id=group_id, text=" ".join(texts), box=box, word_count=len(texts)),
+                Line(group_id=group_id, text=" ".join(texts), box=box, word_count=len(texts), polygons=polygons),
             ))
         lines.sort(key=lambda item: (item[0], item[1]))
         pages.append(PageLines(

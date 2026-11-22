@@ -53,15 +53,33 @@ def _paper_tint(image: Image.Image, rng: random.Random) -> Image.Image:
     return Image.fromarray(np.clip(tinted * (1 - weight) + pixels * weight, 0, 255).astype(np.uint8))
 
 
+def _paper_level(image: Image.Image) -> np.ndarray:
+    """The crop's paper colour, as an RGB array."""
+    pixels = np.asarray(image, dtype=np.float32).reshape(-1, 3)
+    return np.percentile(pixels, 80, axis=0)
+
+
 def _ruled_lines(image: Image.Image, rng: random.Random) -> Image.Image:
-    """Draw the ruled paper the line was written on, through the crop."""
+    """Draw the ruled paper the line was written on: at or just under the baseline.
+
+    A rule across the middle of the writing reads as a strike-through, which is
+    a different thing entirely (and one the app is meant to detect), so the
+    rules are placed in the lower part of the crop, where the baseline sits
+    once a line has been cut to its writing plus a small margin, and they are
+    blended towards the paper so they stay lighter than the ink.
+    """
     result = image.copy()
     draw = ImageDraw.Draw(result)
     width, height = result.size
-    thickness = max(1, round(height * rng.uniform(0.012, 0.03)))
-    colour = RULE_COLOURS[rng.randrange(len(RULE_COLOURS))]
-    pitch = height * rng.uniform(0.75, 1.5)
-    start = rng.uniform(height * 0.55, height * 0.95)
+    thickness = max(1, round(height * rng.uniform(0.008, 0.022)))
+    paper = _paper_level(image)
+    towards_paper = rng.uniform(0.45, 0.8)
+    colour = tuple(
+        int(round(paper[channel] * towards_paper + value * (1 - towards_paper)))
+        for channel, value in enumerate(RULE_COLOURS[rng.randrange(len(RULE_COLOURS))])
+    )
+    pitch = height * rng.uniform(0.9, 1.6)
+    start = rng.uniform(height * BASELINE_BAND[0], height * BASELINE_BAND[1])
     y = start
     while y < height + pitch:
         drift = rng.uniform(-0.01, 0.01) * width  # the page is never perfectly square to the camera
@@ -135,9 +153,14 @@ def _perspective(image: Image.Image, rng: random.Random) -> Image.Image:
 
 
 def _camera_blur(image: Image.Image, rng: random.Random) -> Image.Image:
-    """Defocus, or motion blur along the writing."""
-    if rng.random() < 0.5:
-        return image.filter(ImageFilter.GaussianBlur(rng.uniform(0.4, 1.6)))
+    """Defocus, or motion blur along the writing, capped by the line's own height.
+
+    A 1.5 px blur is nothing on a 120 px line and illegible on a 30 px one, so
+    the radius is a fraction of the crop height as well as an absolute range.
+    """
+    limit = image.height / BLUR_HEIGHT_DIVISOR
+    if rng.random() < 0.5 or image.height < MOTION_BLUR_MIN_HEIGHT:
+        return image.filter(ImageFilter.GaussianBlur(min(rng.uniform(0.4, 1.6), limit)))
     kernel = [0.0] * 25
     for column in range(5):
         kernel[2 * 5 + column] = 1.0
@@ -145,8 +168,14 @@ def _camera_blur(image: Image.Image, rng: random.Random) -> Image.Image:
 
 
 def _low_resolution(image: Image.Image, rng: random.Random) -> Image.Image:
-    """Downscale to a phone-photo line height and back, losing stroke detail."""
-    target = rng.uniform(0.3, 0.75)
+    """Downscale to a phone-photo line height and back, never below legibility.
+
+    The scale is capped so the writing keeps at least ``MIN_SMALL_HEIGHT``
+    pixels, which is about the x-height where recognition still works.
+    """
+    if image.height <= MIN_SMALL_HEIGHT:
+        return image
+    target = max(rng.uniform(0.3, 0.75), MIN_SMALL_HEIGHT / image.height)
     small = image.resize((max(8, round(image.width * target)), max(8, round(image.height * target))),
                          Image.Resampling.BILINEAR)
     return small.resize(image.size, Image.Resampling.BILINEAR)
@@ -176,6 +205,27 @@ TRANSFORMS = (
 )
 # A margin rule reaches a line crop far less often than ruled lines do.
 PROBABILITY_SCALE = {"margin_rule": 0.3, "show_through": 0.6, "perspective": 0.6, "low_resolution": 0.5}
+
+
+# Where the baseline sits in a crop cut to the writing plus a small margin.
+BASELINE_BAND = (0.74, 0.96)
+# Blur radius is capped at height/this, so a short line is never wiped out.
+BLUR_HEIGHT_DIVISOR = 28.0
+# Motion blur spans 5 pixels, which is too much for a short line.
+MOTION_BLUR_MIN_HEIGHT = 60
+# Downscaling never takes the crop below this height in pixels.
+MIN_SMALL_HEIGHT = 26
+# An augmented crop must keep this much contrast between ink and paper, or the
+# augmentation is dropped and the original crop is used instead.
+MIN_INK_CONTRAST = 38
+
+
+def is_legible(image: Image.Image, min_contrast: float = MIN_INK_CONTRAST) -> bool:
+    """True when ink and paper are still clearly apart after augmentation."""
+    grey = np.asarray(image.convert("L"), dtype=np.float32)
+    if grey.size == 0:
+        return False
+    return float(np.percentile(grey, 75) - np.percentile(grey, 3)) >= min_contrast
 
 
 # The processor squeezes every crop into 384x384, so working on a line wider
@@ -210,7 +260,10 @@ class PhotoAugmenter:
             scale = self.max_side / longest
             result = result.resize((max(1, round(result.width * scale)), max(1, round(result.height * scale))),
                                    Image.Resampling.LANCZOS)
+        before = result
         for name, transform in TRANSFORMS:
             if self.rng.random() < self.probability_of(name):
                 result = transform(result, self.rng)
-        return result
+        # Augmentation that leaves the line unreadable teaches nothing: a
+        # transcript the picture no longer supports is a wrong label.
+        return result if is_legible(result) else before

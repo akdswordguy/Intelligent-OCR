@@ -57,8 +57,10 @@ Target: CER < 10% and WER < 10% on full validation (2,078 lines). Roadmap:
   27%, school_notebooks 8%, synthetic 25% (`src/data/mixture.py`), with
   photo-realistic augmentation (`src/data/photo_augmentation.py`) and
   handwriting-font synthesis of names, usernames and technical words
-  (`src/data/synthetic.py`). Preview a run's data with
-  `scripts/preview_training_samples.py`.
+  (`src/data/synthetic.py`). Real-photo crops are masked to their own line's
+  word polygons (`src/data/line_crops.py`), so a dense page's neighbours do
+  not appear in a crop its transcript does not mention. Preview a run's data
+  with `scripts/preview_training_samples.py`.
 - **Loose line boxes (2026-11-22):** recognition is sensitive to how much blank
   paper surrounds a line. The app now trims every box the user draws back to the
   writing plus a standard margin, and training gained a random crop-margin

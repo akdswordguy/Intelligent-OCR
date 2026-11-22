@@ -48,7 +48,11 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.data.line_crops import MAX_INK_OUTSIDE, REPORT_THRESHOLDS, ink_outside_fraction, mask_outside_polygons  # noqa: E402
 from src.data.school_notebooks import PageLines, SPLITS, load_split, pad_box  # noqa: E402
+
+# Line crops shorter than this are dropped (the app warns below 30 px).
+MIN_CROP_HEIGHT = 24
 
 # Page names look like en_hw2022_<writer>_<rest>; the writer field groups a
 # notebook's pages, so it is what a writer-independent split must separate.
@@ -116,8 +120,17 @@ def write_page_outputs(
     images_dir: Path,
     output_dir: Path,
     pad_fraction: float,
-) -> list[dict[str, str]]:
-    """Write one page's ground-truth text and line crops; return its CSV rows."""
+    mask_polygons: bool = False,
+    max_ink_outside: float = 1.0,
+) -> tuple[list[dict[str, str]], list[float]]:
+    """Write one page's line crops; return its CSV rows and each line's ink-outside share.
+
+    With ``mask_polygons`` everything outside the line's own word polygons is
+    replaced by the paper colour, so the neighbouring lines a bounding box
+    catches on a dense page do not appear in the crop. A line whose ink lies
+    more than ``max_ink_outside`` outside those polygons is dropped: its
+    transcript does not describe its picture.
+    """
     name = page.page_name
     gt_path = output_dir / "pages" / split / f"{name}.txt"
     gt_path.parent.mkdir(parents=True, exist_ok=True)
@@ -130,14 +143,24 @@ def write_page_outputs(
         raise SystemExit(f"Image missing for page {name!r}: {source}")
 
     rows: list[dict[str, str]] = []
+    outside_fractions: list[float] = []
     with Image.open(source) as handle:
         image = handle.convert("RGB")
         for index, line in enumerate(page.lines, start=1):
             box = pad_box(line.box, page.width, page.height, pad_fraction)
-            if box[2] - box[0] < 2 or box[3] - box[1] < 2:
-                continue
+            if box[2] - box[0] < 2 or box[3] - box[1] < MIN_CROP_HEIGHT:
+                continue  # too small to read, so its transcript would be a wrong label
+            crop = image.crop(box)
+            polygons = [tuple((x - box[0], y - box[1]) for x, y in polygon) for polygon in line.polygons]
+            if polygons:
+                outside = ink_outside_fraction(crop, polygons)
+                outside_fractions.append(outside)
+                if outside > max_ink_outside:
+                    continue
+                if mask_polygons:
+                    crop = mask_outside_polygons(crop, polygons)
             crop_path = crops_dir / f"{index:04d}.png"
-            image.crop(box).save(crop_path)
+            crop.save(crop_path)
             rows.append({
                 "image_path": str(crop_path.relative_to(output_dir)),
                 "text": line.text,
@@ -145,7 +168,7 @@ def write_page_outputs(
                 "form_id": name,
                 "line_id": f"{name}-{index:04d}",
             })
-    return rows
+    return rows, outside_fractions
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -161,6 +184,14 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--pad-fraction", type=float, default=0.08, help="Crop padding, as a fraction of line height.")
     parser.add_argument("--note", default="", help="Recorded in the manifest, e.g. why this seed was frozen.")
     parser.add_argument("--limit-pages", type=int, default=None, help="Smoke-test cap on pages per split.")
+    parser.add_argument("--splits", nargs="+", choices=OUTPUT_SPLITS, default=list(OUTPUT_SPLITS),
+                        help="Which splits to write. The frozen val/test crops are left alone when only train is named.")
+    parser.add_argument("--no-mask-polygons", dest="mask_polygons", action="store_false",
+                        help="Keep the plain bounding-box crop instead of masking outside the word polygons.")
+    parser.add_argument("--max-ink-outside", type=float, default=MAX_INK_OUTSIDE,
+                        help="Drop a line when more than this share of its ink lies outside its own polygons (1.0 keeps every line).")
+    parser.add_argument("--overwrite", action="store_true",
+                        help="Allow writing into an existing output directory (needed to rebuild one split).")
     args = parser.parse_args(argv)
 
     if not 0 < args.test_fraction < 1 or not 0 <= args.val_fraction < 1:
@@ -171,8 +202,8 @@ def main(argv: list[str] | None = None) -> None:
     images_dir = args.source / "images" / "images"
     if not images_dir.is_dir():
         raise SystemExit(f"Extracted images not found: {images_dir}")
-    if args.output.exists() and any(args.output.iterdir()):
-        raise SystemExit(f"Refusing to overwrite a non-empty output directory: {args.output}")
+    if args.output.exists() and any(args.output.iterdir()) and not args.overwrite:
+        raise SystemExit(f"Refusing to overwrite a non-empty output directory: {args.output} (pass --overwrite).")
 
     published = {split: load_split(args.source, split) for split in SPLITS}
     for split, pages in published.items():
@@ -193,12 +224,25 @@ def main(argv: list[str] | None = None) -> None:
     print(f"\nsplit mode: {args.split_mode}  writer-independent: {audit['writer_independent']}")
 
     args.output.mkdir(parents=True, exist_ok=True)
+    manifest_path = args.output / "split_manifest.json"
     split_records = {}
+    if manifest_path.is_file():  # keep the records of splits this run does not touch
+        split_records = json.loads(manifest_path.read_text(encoding="utf-8")).get("splits", {})
     for split in OUTPUT_SPLITS:
+        if split not in args.splits:
+            print(f"{split}: left unchanged")
+            continue
         pages = assignment[split]
         rows: list[dict[str, str]] = []
+        fractions: list[float] = []
         for page in pages:
-            rows.extend(write_page_outputs(page, split, images_dir, args.output, args.pad_fraction))
+            page_rows, page_fractions = write_page_outputs(
+                page, split, images_dir, args.output, args.pad_fraction,
+                mask_polygons=args.mask_polygons, max_ink_outside=args.max_ink_outside)
+            rows.extend(page_rows)
+            fractions.extend(page_fractions)
+        survival = {f"{t:.2f}": sum(f <= t for f in fractions) for t in REPORT_THRESHOLDS}
+        dropped_lines = len(fractions) - len(rows)
         csv_path = args.output / "lines" / f"{split}.csv"
         csv_path.parent.mkdir(parents=True, exist_ok=True)
         with csv_path.open("w", newline="", encoding="utf-8") as handle:
@@ -209,9 +253,17 @@ def main(argv: list[str] | None = None) -> None:
             "pages": [page.page_name for page in pages],
             "page_count": len(pages),
             "line_count": len(rows),
+            "dropped_lines": dropped_lines,
+            "lines_surviving_by_threshold": survival,
+            "masked_outside_polygons": args.mask_polygons,
+            "max_ink_outside": args.max_ink_outside,
             "writers": audit["writers_per_split"][split],
         }
-        print(f"{split}: {len(pages)} pages, {len(rows)} line crops -> {csv_path}")
+        print(f"{split}: {len(pages)} pages, {len(rows)} line crops "
+              f"({dropped_lines} dropped for ink outside their polygons) -> {csv_path}")
+        if fractions:
+            print("  would survive: " + ", ".join(f"<={k} {v}" for k, v in survival.items())
+                  + f" (of {len(fractions)} lines)")
 
     manifest = {
         "dataset": "ai-forever/school_notebooks_EN",

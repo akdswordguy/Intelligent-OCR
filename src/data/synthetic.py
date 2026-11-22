@@ -74,26 +74,48 @@ CONTENT_WORDS = (
     "engine", "sample", "diagram", "reaction", "solution", "mixture", "pressure", "current", "force", "report",
 )
 SENTENCE_FRAMES = (
+    # Everyday sentences a real page carries, with the words IAM never shows:
+    # personal names, usernames and technical vocabulary.
     "I am {name}",
     "I am {name} of {dept}",
     "my name is {name}",
     "My name is {name} and my username is {user}",
+    "Hi {name}, my handle is {user}.",
     "Dear {name},",
     "Dear {name}, thank you for your note.",
-    "{user} is my username",
+    "Dear {name}, I am sorry I missed the class.",
     "Please contact {name} at {user}",
-    "I am {user}",
+    "{user} is my username",
     "Name: {name}",
+    "Roll no {number}, {name}, {dept}",
     "Submitted by {name}, {dept}",
+    "Please sign here: {name}",
     "{name} wrote about {tech} today",
+    "{name} and {other} share the same {word}.",
+    "The teacher asked {name} to explain {tech}.",
+    "Ask {name} for the {word} notes from Friday.",
     "{tech} is explained on page {number}",
     "Conditions for {tech} :-",
-    "The {tech} of a {word} is {word2}.",
-    "Write a note about {tech} in your {word}.",
+    "Chapter {number}: {tech} and the {word}",
+    "The {tech} of a {word} is called {word2}.",
     "{tech} and {tech2} are not the same thing",
+    "Note: {tech} is not the same as {tech2}.",
+    "{tech} happens when the {word} is removed.",
+    "Write a note about {tech} in your {word}.",
+    "Remember to label the {word} in the diagram.",
+    "I could not finish the {word} before the test.",
+    "Turn to page {number} and copy the {word}.",
+    "This {word} shows {tech} clearly.",
+    "My {word} is due on Monday, {name}.",
     "Say my name",
-    "{word} {word2} {tech} {word}",
 )
+# A line of unrelated words, kept rare: real pages are sentences, and a model
+# fed word salad learns a language model that does not match them.
+WORD_RUN_SHARE = 0.08
+# Words this long are not repeated inside one line; "the" or "of" twice is
+# ordinary English, "process cell retinopathy process" is a generator fault.
+REPEAT_WORD_LENGTH = 4
+
 DEPARTMENTS = ("CSE", "ECE", "EEE", "MBBS", "B.Tech", "Class XII", "S7 CSE", "Biology", "Physics")
 
 
@@ -119,20 +141,46 @@ def _username(rng: random.Random) -> str:
     return stem + rng.choice(USERNAME_SUFFIXES)
 
 
-def random_text(rng: random.Random) -> str:
-    """One line of text: a frame with names, usernames and technical words, or a plain word run."""
-    if rng.random() < 0.25:
-        pool = COMMON_WORDS + CONTENT_WORDS
-        words = [rng.choice(pool if rng.random() < 0.7 else TECHNICAL_WORDS) for _ in range(rng.randint(4, 11))]
+STRIP = ".,;:!?\"'()-"
+
+
+def has_repeated_word(text: str) -> bool:
+    """True when a word of at least ``REPEAT_WORD_LENGTH`` letters appears twice in the line."""
+    words = [word.strip(STRIP).lower() for word in text.split()]
+    long_words = [word for word in words if len(word) >= REPEAT_WORD_LENGTH]
+    return len(long_words) != len(set(long_words))
+
+
+def _draft(rng: random.Random) -> str:
+    if rng.random() < WORD_RUN_SHARE:
+        words = rng.sample(CONTENT_WORDS + TECHNICAL_WORDS, rng.randint(3, 6))
+        words += rng.sample(COMMON_WORDS, rng.randint(1, 3))
+        rng.shuffle(words)
         words[0] = words[0].capitalize()
         return " ".join(words) + rng.choice((".", "", "", ":-"))
-    frame = rng.choice(SENTENCE_FRAMES)
     technical = rng.sample(TECHNICAL_WORDS, 2)
     common = rng.sample(CONTENT_WORDS, 2)
-    return frame.format(
-        name=_name(rng), user=_username(rng), tech=technical[0], tech2=technical[1],
+    return rng.choice(SENTENCE_FRAMES).format(
+        name=_name(rng), other=_name(rng), user=_username(rng),
+        tech=technical[0], tech2=technical[1],
         word=common[0], word2=common[1], dept=rng.choice(DEPARTMENTS), number=rng.randint(1, 350),
     )
+
+
+def random_text(rng: random.Random) -> str:
+    """One line of text: mostly a natural sentence frame, occasionally a short word run.
+
+    A draft that repeats a long word is redrawn. The slots are filled
+    independently, so now and then two of them land on the same word, and a
+    line like "process cell retinopathy process" is a generator fault rather
+    than anything a page would show.
+    """
+    text = _draft(rng)
+    for _ in range(8):
+        if not has_repeated_word(text):
+            break
+        text = _draft(rng)
+    return text
 
 
 # --- Rendering ---------------------------------------------------------------
