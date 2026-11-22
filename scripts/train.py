@@ -303,7 +303,8 @@ def main(argv: list[str] | None = None) -> None:
 
     print(
         f"Model: {MODEL_NAME} | device: {device} | autocast: {amp_dtype} | gradient checkpointing: {args.gradient_checkpointing}\n"
-        f"Label format: {args.label_format} (decoder start {model.config.decoder_start_token_id}) | preprocessing: {args.preprocessing} | augment p={args.augment_prob}\n"
+        f"Label format: {args.label_format} (decoder start {model.config.decoder_start_token_id}) | preprocessing: {args.preprocessing} | "
+        f"augment p={args.augment_prob} (crop margin p={margin_prob})\n"
         f"Train {len(train_dataset)} lines, batch {args.batch_size} x {args.gradient_accumulation_steps} = {args.batch_size * args.gradient_accumulation_steps}, "
         f"{steps_per_epoch} optimizer steps/epoch, {total_steps} total, lr {args.learning_rate} ({args.schedule}, warmup {args.warmup_ratio:.0%})\n"
         f"Validation: {len(val_indices)} fixed lines, decoder {args.val_decoder}\nOutput: {output_dir}"
