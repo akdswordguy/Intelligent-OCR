@@ -34,6 +34,10 @@ REPEATED_PHRASE = re.compile(r"\b([\w']+)(?:\s+\1){2,}\b", re.IGNORECASE | re.UN
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--split", choices=("validation",), default="validation")
+    parser.add_argument("--dataset-csv", type=Path, default=None,
+                        help="Evaluate this CSV (IAM columns) instead of IAM validation, e.g. a school_notebooks or GNHK split.")
+    parser.add_argument("--dataset-name", type=str, default=None,
+                        help="Name recorded as the split for --dataset-csv (default: <dataset>/<file stem>).")
     parser.add_argument("--limit", type=int, default=None, help="Exploratory cap; capped results are not full validation metrics.")
     parser.add_argument("--checkpoints", nargs="+", choices=("best_model", "latest_checkpoint", "candidate"), default=None)
     parser.add_argument("--preprocessors", nargs="+", choices=PREPROCESSORS, default=None)
@@ -76,6 +80,8 @@ def _image_path(csv_path: Path, value: str) -> Path:
     raw = Path(value.replace("\\", "/"))
     candidates = (raw,) if raw.is_absolute() else (
         csv_path.parent / raw,
+        # data/derived/<dataset>/lines/<split>.csv keeps its crops one level up.
+        csv_path.parent.parent / raw,
         PROJECT_ROOT / raw,
         PROJECT_ROOT / "data" / "processed" / raw,
     )
@@ -259,6 +265,7 @@ def _complete_configuration(
     rows: list[dict[str, str]],
     prediction_rows: list[dict[str, str]],
     is_full_split: bool,
+    split_label: str = "validation",
 ) -> dict[str, object]:
     checkpoint_name, preprocessing, decoder_name = key
     predictions = [item["prediction"] for item in prediction_rows]
@@ -270,7 +277,7 @@ def _complete_configuration(
     decoder_options = DECODERS[decoder_name]
     summary: dict[str, object] = {
         "checkpoint": checkpoint_name,
-        "split": "validation",
+        "split": split_label,
         "sample_count": sample_count,
         "is_full_split": is_full_split,
         "preprocessing": preprocessing,
@@ -322,7 +329,7 @@ def main() -> None:
     selected_checkpoints, selected_preprocessors, selected_decoders = _selected_names(args, set(checkpoint_paths))
     if args.validate_config:
         print(json.dumps({
-            "split": "validation",
+            "split": args.dataset_name or "validation",
             "checkpoints": selected_checkpoints,
             "preprocessors": selected_preprocessors,
             "decoders": selected_decoders,
@@ -332,8 +339,17 @@ def main() -> None:
         return
 
     output_dir = args.output_dir.resolve()
-    split_path = PROJECT_ROOT / "data" / "processed" / "validation.csv"
-    split_writer_counts = validate_writer_independent_splits(split_path.parent)
+    if args.dataset_csv is not None:
+        split_path = args.dataset_csv.resolve()
+        if not split_path.is_file():
+            raise FileNotFoundError(f"Dataset CSV not found: {split_path}")
+        split_label = args.dataset_name or f"{split_path.parent.parent.name}/{split_path.stem}"
+        # Each derived dataset records its own split discipline in its manifest.
+        split_writer_counts = f"not checked here for {split_label}; see its split_manifest.json"
+    else:
+        split_path = PROJECT_ROOT / "data" / "processed" / "validation.csv"
+        split_label = "validation"
+        split_writer_counts = validate_writer_independent_splits(split_path.parent)
     with split_path.open(newline="", encoding="utf-8") as handle:
         rows = list(csv.DictReader(handle))
     if args.limit is not None:
@@ -345,7 +361,7 @@ def main() -> None:
     checkpoint_metadata = _checkpoint_signature(selected_checkpoint_paths)
 
     run_manifest = {
-        "split": "validation",
+        "split": split_label,
         "sample_count": len(rows),
         "is_full_split": args.limit is None,
         "limit": args.limit,
@@ -386,7 +402,7 @@ def main() -> None:
     for key in sorted(remaining_configurations):
         if len(partial_predictions[key]) == len(rows):
             summary = _complete_configuration(
-                output_dir, summaries, key, rows, partial_predictions[key], args.limit is None
+                output_dir, summaries, key, rows, partial_predictions[key], args.limit is None, split_label
             )
             print(
                 f"Completed {key[0]}/{key[1]}/{key[2]}: CER={summary['cer']:.4f} "
@@ -401,9 +417,9 @@ def main() -> None:
         print(f"All {len(all_configurations)} configurations are already complete in {output_dir}")
         return
 
-    print(f"Writer-independent split check passed: {split_writer_counts}")
+    print(f"Writer-independent split check: {split_writer_counts}")
     print(
-        f"Evaluating {len(rows)} {args.split} samples across "
+        f"Evaluating {len(rows)} {split_label} samples across "
         f"{len(remaining_configurations)} remaining configurations; "
         f"completed configurations will be checkpointed to {output_dir}"
     )
@@ -481,7 +497,7 @@ def main() -> None:
                         )
                     )
             summary = _complete_configuration(
-                output_dir, summaries, key, rows, config_predictions[key], args.limit is None
+                output_dir, summaries, key, rows, config_predictions[key], args.limit is None, split_label
             )
             print(
                 f"Completed {checkpoint_name}/{preprocessing}/{decoder_name}: "
@@ -491,7 +507,7 @@ def main() -> None:
             )
         del inference
 
-    print(f"Wrote {len(summaries)} comparable configurations for {len(rows)} validation lines to {output_dir}")
+    print(f"Wrote {len(summaries)} comparable configurations for {len(rows)} {split_label} lines to {output_dir}")
 
 
 if __name__ == "__main__":

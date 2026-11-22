@@ -124,6 +124,10 @@ class LineAugmenter:
     def probability_of(self, name: str) -> float:
         return self.margin_probability if name == "margin" else self.probability
 
+    def reseed(self, seed: int) -> None:
+        """Give this augmenter its own stream (dataloader workers each get one)."""
+        self.rng.seed(seed)
+
     def __call__(self, image: Image.Image) -> Image.Image:
         if self.probability == 0 and self.margin_probability == 0:
             return image

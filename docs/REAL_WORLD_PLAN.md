@@ -41,14 +41,31 @@ Everything below is judged on this, plus IAM validation.
    share-alike clause; attribution is the only condition, and nothing excludes
    training a model. That is more permissive than IAM-OnDB, CVL or IMGUR5K,
    which are all non-commercial.
-   **But the data is not obtainable right now.** The repo holds only `LICENSE`,
-   `README.md` and `gnhk_paper.pdf`; its one pointer, `goodnotes.com/gnhk/`, is
-   now a generic Goodnotes product page with no dataset, download link, terms or
-   file sizes. The 687-image / 9,363-line figures above are from the paper and
-   are unverified against any downloadable copy. **Next step: email the paper
-   authors (Alex W. C. Lee, Jonathan Chung) for the download location.** Until
-   then GNHK cannot be used, and school_notebooks_EN stands in as the real-world
-   benchmark.
+   **Obtained 2026-11-22 from a mirror.** The authors' own pointer,
+   `goodnotes.com/gnhk/`, is still a Goodnotes product page: no dataset, no
+   download link, no terms, no file sizes, and the GitHub repo still holds only
+   `LICENSE`, `README.md` and `gnhk_paper.pdf`. The data survives on third-party
+   mirrors, and CC-BY-4.0 permits redistribution, so v4 uses
+   `huggingface.co/datasets/staghado/GNHK-Dataset` (`GNHK-dataset.zip`,
+   1,010,143,400 bytes, two nested zips). **The copy checks out against the
+   paper:** 687 images (AF 117, AS 94, EU 330, NA 146), 42,561 word
+   annotations, 10,184 line groups against the paper's 687 images / 9,363
+   lines. Provenance and this caveat are recorded in
+   `data/derived/gnhk/split_manifest.json`.
+
+   `scripts/prepare_gnhk.py` + `src/data/gnhk.py` build line crops: words are
+   grouped by `line_idx`, then split into actual rows by vertical overlap
+   (`line_idx` is the line within a *block*, so one index can cover two columns),
+   lines holding a printed word or a `%math%` / `%SC%` / `%NA%` marker are
+   dropped whole, each line is deskewed by its own tilt and cut from its word
+   polygons plus an IAM-like margin, and crops taller than 2.6 word heights are
+   dropped as multi-row mistakes. Result: **train 5,006 lines (463 images), val
+   554 (52), test 1,789 (172)**, 1.4 GB under `data/derived/gnhk`.
+
+   **GNHK has no writer identifiers**, so its split is image-independent, not
+   writer-independent: the same person may appear in two splits. It is
+   therefore **training data only and never a benchmark**; the published test
+   images are not used for training either.
 3. **school_notebooks_EN** (`ai-forever`, **MIT**, 365 MB): 90 phone photos of
    English school notebooks, 2,484 lines, 12 writers. Downloaded 2026-11-21 to
    `data/external/school_notebooks_en/`. Annotations are COCO but **word-level**:
@@ -126,6 +143,18 @@ In order of expected value per effort:
    perspective/shear, motion and defocus blur, JPEG artefacts, downscale to
    20–30 px x-height, show-through. Apply to about 50% of IAM training lines.
 
+   **Done 2026-11-22: the full photo pipeline** (`src/data/photo_augmentation.py`,
+   `PhotoAugmenter`). Applied to the **RGB crop before** the greyscale
+   preprocessing, because that is the order reality uses: ink recolouring
+   (blue, purple, green, pencil), paper tint, ruled lines drawn through the
+   crop, a notebook margin rule, show-through from the back of the page,
+   perspective keystone, a shadow gradient, defocus or motion blur, downscaling
+   to phone resolution and JPEG artefacts. Each fires independently at
+   `--photo-aug-prob` (a margin rule, show-through, perspective and low
+   resolution at a lower rate). Crops are capped at 1000 px on the long side
+   first, since the processor squeezes everything into 384x384 anyway: that
+   halves the loading cost (102 -> 52 ms per sample).
+
    **Done 2026-11-22: random crop margins, for the v4 run.** IAM crops are cut
    at the writing's bounding box ±10 px, so every line the model has ever seen
    was tightly boxed, and a loosely boxed line is read as something else
@@ -134,7 +163,23 @@ In order of expected value per effort:
    sides (0–30%), filled with the crop's own paper colour, applied after the
    transforms that model the writing itself. It fires at `--augment-prob` like
    the others, and `--margin-prob` sets or ablates it on its own.
-3. **Add real-world lines to training:**
+3. **Synthetic lines for the vocabulary IAM lacks** (done 2026-11-22,
+   `src/data/synthetic.py`). IAM is 1960s British prose: no personal names
+   outside its own text, no usernames, no technical words, which is exactly
+   what the model invents around on the user's pages ("I am aditya kiran of
+   CSE" came back as "I am doing known of C&FC"). The generator writes lines
+   from frames ("I am {name}", "my name is {name}", "Dear {name},",
+   "{user} is my username", "Conditions for {tech} :-", "Name: {name}") over
+   Indian and international names, usernames, biology/medicine/engineering
+   vocabulary and content words, then renders them with **14 SIL Open Font
+   License handwriting families** from Google Fonts (`data/external/fonts`,
+   1.4 MB; Delius was dropped for looking like a print face). Each word is
+   drawn on its own layer with its own rotation, scale and baseline offset, ink
+   and paper colours vary, and the line is cut to the writing plus an IAM-like
+   margin. None of the word lists come from IAM or LOB (hard rule 5).
+   Deterministic: index + seed always give the same line. About 29 ms per line.
+
+4. **Add real-world lines to training:**
    - GNHK train line crops (licence permitting);
    - **IAM-OnDB** offline line images (221 writers, 13,049 lines, different
      writers from IAM; non-commercial). Caution: its text is also from the LOB
@@ -146,17 +191,17 @@ In order of expected value per effort:
      and scans; licence not stated, so email CVIT first).
    - Mixing rule: keep at least about 40% IAM per batch, so IAM accuracy
      doesn't collapse. Watch IAM validation every epoch.
-4. **Synthetic handwriting lines:**
+5. **Synthetic handwriting lines from a generative model (not done):**
    - **DiffusionPen** (ECCV 2024) generates styled words. Adding 55k synthetic
      samples improved IAM WER from 14.49% to 13.61% in the paper. Check the
      repo licence; it is GPU-heavy, so generate on Kaggle.
    - Cheaper: render text in free handwriting fonts (check each font's
      licence) with the augmentation above, using **domain text**:
      biology, medicine, engineering notes, so the model learns technical words.
-5. **Domain vocabulary:** technical words (microsporangium, aniridia,
+6. **Domain vocabulary:** technical words (microsporangium, aniridia,
    trabeculo) break WER. Add subject word lists to the LM/lexicon and the
    user dictionary. Offer "subject packs" in the app.
-6. **Teacher → student pseudo-labelling** (uses unlabelled real pages):
+7. **Teacher → student pseudo-labelling** (uses unlabelled real pages):
    - Run a strong open model on unlabelled real handwriting, keep only
      high-confidence lines, and fine-tune TrOCR on them.
    - **PaddleOCR-VL** (0.9B) had the best English handwriting edit distance
@@ -164,14 +209,48 @@ In order of expected value per effort:
      licence. A 2026 benchmark (WildHandBench) found compact OCR models
      invent less text than large general ones.
    - Never pseudo-label benchmark pages.
-7. **Bigger model if still short:** TrOCR-large-stage1 with LoRA/DoRA
+8. **Bigger model if still short:** TrOCR-large-stage1 with LoRA/DoRA
    (fits 8 GB), used as the teacher for the small web model later.
-8. **Personal adaptation:** user-confirmed corrections (review editor) →
+9. **Personal adaptation:** user-confirmed corrections (review editor) →
    periodic LoRA fine-tune per user, with a held-out part of their own pages
    to check it helps.
 
 **Gate:** on verified real pages, end-to-end WER ≤ 15% before review, with
 ≥ 70% of wrong words highlighted. Keep IAM validation within 0.5 CER points of the best model.
+
+### The v4 run (built 2026-11-22, not yet trained)
+
+`src/data/mixture.py` draws every epoch from four sources in fixed proportions,
+seeded so a run is reproducible and resumable. IAM stays at 40% so IAM accuracy
+cannot collapse; the rest is real photos and synthetic lines.
+
+| Component | Lines available | Share | Lines per epoch | Seen per epoch |
+|---|---|---|---|---|
+| IAM train | 9,350 | 40% | 7,200 | 0.77x |
+| GNHK train | 5,006 | 27% | 4,860 | 0.97x |
+| school_notebooks train | 1,528 | 8% | 1,440 | 0.94x |
+| synthetic | unlimited | 25% | 4,500 | new every epoch |
+| **total** | | | **18,000** | |
+
+- **Starts from `stage1_v3_20261121/best_model`** (`--init-checkpoint`), not
+  from the pretrained base: v3 already meets both IAM targets, so v4 only has
+  to learn the new domain.
+- **Selection:** the mean of IAM validation CER (500 lines) and
+  school_notebooks val CER (200 lines), both decoded every epoch through the
+  inference path. Selecting on IAM alone would undo the point of the mixture.
+- **Check the data before the run:** `scripts/preview_training_samples.py`
+  writes a grid of what each component looks like after the full pipeline.
+
+**Evaluation after the run** (the only numbers that count), each with its
+split, sample count, checkpoint and decoder stated:
+1. IAM full validation (2,078 lines) — `scripts/evaluate_ocr_checkpoints.py`.
+   **Gate: no more than 0.3 CER points worse than v3's 3.10%.**
+2. school_notebooks **val** (451 lines) — same evaluator with
+   `--dataset-csv data/derived/school_notebooks_en/lines/val.csv`. Its test
+   split stays sealed for the final report.
+3. The user's real pages (bio1, bio2, image1, apple, complex, akd, name) —
+   `scripts/evaluate_realworld.py`, end to end and on ground-truth crops.
+GNHK is never reported: its split is not writer-independent.
 
 ## 5. Step R3: real-world page features
 

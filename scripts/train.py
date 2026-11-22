@@ -40,6 +40,8 @@ from src.config import (  # noqa: E402
     TRAINING_VALIDATION_SUBSET,
 )
 from src.data.augmentation import LineAugmenter  # noqa: E402
+from src.data.mixture import MixedLineDataset, build_components, parse_mix  # noqa: E402
+from src.data.photo_augmentation import PhotoAugmenter  # noqa: E402
 from src.data.preprocessing import PREPROCESSORS  # noqa: E402
 from src.data.split_validation import validate_writer_independent_splits  # noqa: E402
 from src.data.trocr_dataset import IAMTrOCRDataset  # noqa: E402
@@ -71,6 +73,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--preprocessing", choices=PREPROCESSORS, default=TRAINING_PREPROCESSING)
     parser.add_argument("--augment-prob", type=float, default=0.5, help="Probability of each augmentation; 0 disables augmentation.")
     parser.add_argument("--margin-prob", type=float, default=None, help="Probability of the random crop-margin augmentation (default: --augment-prob); 0 disables it.")
+    parser.add_argument("--photo-aug-prob", type=float, default=0.0, help="Probability of each photo-realistic transform (ruled paper, ink colour, shadow, camera). 0 keeps IAM-like scans.")
+    parser.add_argument("--mix", type=str, default=None, help='Training mixture, e.g. "iam=0.4,gnhk=0.34,school=0.06,synthetic=0.2". Default: IAM train only.')
+    parser.add_argument("--epoch-lines", type=int, default=None, help="Lines per epoch for --mix (default: all of IAM train at its share).")
+    parser.add_argument("--init-checkpoint", type=Path, default=None, help="Continue from this checkpoint directory (e.g. a v3 best_model) instead of the pretrained base model.")
+    parser.add_argument("--val-extra-csv", type=Path, default=None, help="A second validation CSV (e.g. school_notebooks val) reported every epoch and used for selection.")
+    parser.add_argument("--val-extra-root", type=Path, default=None, help="Root its relative image paths resolve against (default: the CSV's dataset directory).")
+    parser.add_argument("--val-extra-subset", type=int, default=200, help="Fixed random lines used from --val-extra-csv.")
     parser.add_argument("--precision", choices=("auto", "bf16", "fp16", "fp32"), default="auto", help="auto = bf16 if supported, else fp16 (CUDA), else fp32.")
     parser.add_argument("--no-gradient-checkpointing", dest="gradient_checkpointing", action="store_false")
     parser.add_argument("--val-decoder", choices=tuple(DECODERS), default=TRAINING_VALIDATION_DECODER)
@@ -115,6 +124,42 @@ def limit_dataset(dataset: Dataset, maximum: int | None) -> Dataset:
     return Subset(dataset, range(min(maximum, len(dataset))))
 
 
+def dataset_augmenters(dataset: object) -> list[object]:
+    """Every augmenter inside a dataset, however it is wrapped (Subset, mixture, component)."""
+    found: dict[int, object] = {}
+    stack = [dataset]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, Subset):
+            stack.append(item.dataset)
+            continue
+        if isinstance(item, MixedLineDataset):
+            stack.extend(item.components.values())
+            continue
+        for attribute in ("augment", "photo_augment"):
+            augmenter = getattr(item, attribute, None)
+            if augmenter is not None and hasattr(augmenter, "reseed"):
+                found.setdefault(id(augmenter), augmenter)
+    return list(found.values())
+
+
+class WorkerSeeder:
+    """Give every dataloader worker its own augmentation stream.
+
+    Workers are separate processes (spawned on Windows), so without this they
+    would all draw the same rotations, margins and photo effects. A class, not
+    a closure, because the initialiser has to be pickled to each worker.
+    """
+
+    def __init__(self, seed: int) -> None:
+        self.seed = seed
+
+    def __call__(self, worker_id: int) -> None:
+        info = torch.utils.data.get_worker_info()
+        for position, augmenter in enumerate(dataset_augmenters(info.dataset if info else None)):
+            augmenter.reseed(self.seed + 9973 * (worker_id + 1) + position)
+
+
 def seed_everything(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
@@ -145,6 +190,7 @@ def validate(
     args: argparse.Namespace,
     device: torch.device,
     amp_dtype: torch.dtype | None,
+    prefix: str = "validation",
 ) -> tuple[dict[str, float], list[dict[str, str]]]:
     """Teacher-forced loss plus decoded CER/WER on the fixed subset, through the inference code path."""
     model.eval()
@@ -167,13 +213,13 @@ def validate(
     cer, wer = compute_cer_wer(references, predictions)
     strict_cer, strict_wer = compute_cer_wer(references, predictions, strict=True)
     metrics = {
-        "validation_loss": total_loss / len(indices),
-        "validation_cer": cer,
-        "validation_wer": wer,
-        "validation_strict_cer": strict_cer,
-        "validation_strict_wer": strict_wer,
-        "validation_empty_rate": sum(not p.strip() for p in predictions) / len(predictions),
-        "validation_repeated_phrase_rate": sum(bool(REPEATED_PHRASE.search(p)) for p in predictions) / len(predictions),
+        f"{prefix}_loss": total_loss / len(indices),
+        f"{prefix}_cer": cer,
+        f"{prefix}_wer": wer,
+        f"{prefix}_strict_cer": strict_cer,
+        f"{prefix}_strict_wer": strict_wer,
+        f"{prefix}_empty_rate": sum(not p.strip() for p in predictions) / len(predictions),
+        f"{prefix}_repeated_phrase_rate": sum(bool(REPEATED_PHRASE.search(p)) for p in predictions) / len(predictions),
     }
     rows = [{"line_id": i, "reference": r, "prediction": p} for i, r, p in zip(line_ids, references, predictions)]
     model.train()
@@ -236,22 +282,51 @@ def main(argv: list[str] | None = None) -> None:
         LineAugmenter(args.augment_prob, seed=args.seed, margin_probability=margin_prob)
         if args.augment_prob > 0 or margin_prob > 0 else None
     )
+    photo_augment = PhotoAugmenter(args.photo_aug_prob, seed=args.seed) if args.photo_aug_prob > 0 else None
     common = dict(label_format=args.label_format, preprocessing=args.preprocessing)
-    train_dataset = limit_dataset(IAMTrOCRDataset(processed_dir / "train.csv", processor, augment=augment, **common), args.max_train_samples)
+    if args.mix:
+        weights = parse_mix(args.mix)
+        components = build_components(
+            sorted(weights), processor, augment=augment, photo_augment=photo_augment,
+            synthetic_seed=args.seed, **common,
+        )
+        iam_share = weights.get("iam", 0) / sum(weights.values())
+        epoch_lines = args.epoch_lines or (round(len(components["iam"]) / iam_share) if iam_share else 20000)
+        mixed = MixedLineDataset(components, weights, epoch_lines, seed=args.seed)
+        mixture_note = mixed.describe()
+        train_dataset = limit_dataset(mixed, args.max_train_samples)
+    else:
+        train_dataset = limit_dataset(
+            IAMTrOCRDataset(processed_dir / "train.csv", processor, augment=augment, photo_augment=photo_augment, **common),
+            args.max_train_samples)
+        mixture_note = "IAM train only"
     validation_dataset = IAMTrOCRDataset(processed_dir / "validation.csv", processor, **common)
     val_indices = validation_subset_indices(len(validation_dataset), args.val_subset, seed=args.seed)
     if args.max_val_samples is not None:
         val_indices = val_indices[: args.max_val_samples]
+
+    extra_dataset = extra_indices = None
+    if args.val_extra_csv is not None:
+        extra_root = args.val_extra_root or args.val_extra_csv.resolve().parents[1]
+        extra_dataset = IAMTrOCRDataset(args.val_extra_csv, processor, project_root=extra_root, **common)
+        extra_indices = validation_subset_indices(len(extra_dataset), args.val_extra_subset, seed=args.seed)
+        if args.max_val_samples is not None:
+            extra_indices = extra_indices[: args.max_val_samples]
     generator = torch.Generator().manual_seed(args.seed)
     train_loader = DataLoader(
         train_dataset, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers,
         pin_memory=device.type == "cuda", collate_fn=collate_batch, generator=generator,
+        worker_init_fn=WorkerSeeder(args.seed) if args.num_workers else None,
+        persistent_workers=args.num_workers > 0,
     )
     steps_per_epoch = -(-len(train_loader) // args.gradient_accumulation_steps)
     total_steps = steps_per_epoch * args.epochs
 
     if args.resume:
         model = VisionEncoderDecoderModel.from_pretrained(latest_dir, local_files_only=True)
+    elif args.init_checkpoint is not None:
+        # Continue from a finished run: v4 starts at the v3 best_model, not from scratch.
+        model = VisionEncoderDecoderModel.from_pretrained(args.init_checkpoint, local_files_only=True)
     else:
         model = get_model(processor, MODEL_NAME, label_format=args.label_format, local_files_only=local_files_only)
     if args.gradient_checkpointing:
@@ -271,6 +346,8 @@ def main(argv: list[str] | None = None) -> None:
 
     recipe = {
         "base_model": MODEL_NAME,
+        "initialised_from": str(args.init_checkpoint) if args.init_checkpoint else MODEL_NAME,
+        "mixture": args.mix or "iam",
         "label_format": args.label_format,
         "decoder_start_token_id": int(model.config.decoder_start_token_id),
         "preprocessing": args.preprocessing,
@@ -304,7 +381,9 @@ def main(argv: list[str] | None = None) -> None:
     print(
         f"Model: {MODEL_NAME} | device: {device} | autocast: {amp_dtype} | gradient checkpointing: {args.gradient_checkpointing}\n"
         f"Label format: {args.label_format} (decoder start {model.config.decoder_start_token_id}) | preprocessing: {args.preprocessing} | "
-        f"augment p={args.augment_prob} (crop margin p={margin_prob})\n"
+        f"augment p={args.augment_prob} (crop margin p={margin_prob}, photo p={args.photo_aug_prob})\n"
+        f"Training data: {mixture_note}\n"
+        f"Initialised from: {args.init_checkpoint or MODEL_NAME}\n"
         f"Train {len(train_dataset)} lines, batch {args.batch_size} x {args.gradient_accumulation_steps} = {args.batch_size * args.gradient_accumulation_steps}, "
         f"{steps_per_epoch} optimizer steps/epoch, {total_steps} total, lr {args.learning_rate} ({args.schedule}, warmup {args.warmup_ratio:.0%})\n"
         f"Validation: {len(val_indices)} fixed lines, decoder {args.val_decoder}\nOutput: {output_dir}"
@@ -345,11 +424,22 @@ def main(argv: list[str] | None = None) -> None:
             move_optimizer_state(optimizer, "cpu")
             torch.cuda.empty_cache()
         metrics, rows = validate(model, processor, validation_dataset, val_indices, args, device, amp_dtype)
+        if extra_dataset is not None:
+            extra_metrics, extra_rows = validate(
+                model, processor, extra_dataset, extra_indices, args, device, amp_dtype, prefix="real")
+            metrics.update(extra_metrics)
+            rows.extend({**row, "line_id": f"real:{row['line_id']}"} for row in extra_rows)
+        # With a real-photo validation set, selection balances the two: a run
+        # that only chases IAM would undo the point of the v4 mixture.
+        metrics["selection_cer"] = (
+            metrics["validation_cer"] if extra_dataset is None
+            else (metrics["validation_cer"] + metrics["real_cer"]) / 2
+        )
         if device.type == "cuda":
             move_optimizer_state(optimizer, device)
-        improved = metrics["validation_cer"] < best_cer - args.min_delta
-        if metrics["validation_cer"] < best_cer:
-            best_cer = metrics["validation_cer"]
+        improved = metrics["selection_cer"] < best_cer - args.min_delta
+        if metrics["selection_cer"] < best_cer:
+            best_cer = metrics["selection_cer"]
             save_model(best_dir, model, processor, {**recipe, "epoch": epoch, **metrics})
             print("Best model updated.")
         stale_epochs = 0 if improved else stale_epochs + 1
@@ -369,12 +459,15 @@ def main(argv: list[str] | None = None) -> None:
             "peak_gpu_gb": torch.cuda.max_memory_allocated(device) / 1024**3 if device.type == "cuda" else 0.0,
         }
         append_csv(history_path, row)
+        real_note = (
+            f"real CER {metrics['real_cer']:.4f} WER {metrics['real_wer']:.4f} | " if extra_dataset is not None else ""
+        )
         print(
             f"Epoch {epoch}: train loss {row['train_loss_smoothed']:.4f} | val loss {metrics['validation_loss']:.4f} | "
             f"CER {metrics['validation_cer']:.4f} WER {metrics['validation_wer']:.4f} "
             f"(strict {metrics['validation_strict_cer']:.4f}/{metrics['validation_strict_wer']:.4f}) | "
             f"empty {metrics['validation_empty_rate']:.2%} repeated {metrics['validation_repeated_phrase_rate']:.2%} | "
-            f"best CER {best_cer:.4f} | {row['epoch_minutes']:.1f} min, peak {row['peak_gpu_gb']:.2f} GB"
+            f"{real_note}best selection CER {best_cer:.4f} | {row['epoch_minutes']:.1f} min, peak {row['peak_gpu_gb']:.2f} GB"
         )
         if args.stop_after_epoch is not None and epoch >= args.stop_after_epoch and epoch < args.epochs:
             print(f"Paused after epoch {epoch} (--stop-after-epoch). Continue with the same command plus --resume.")
@@ -382,7 +475,7 @@ def main(argv: list[str] | None = None) -> None:
         if stale_epochs >= args.patience:
             print(f"Early stopping after {args.patience} epoch(s) without a validation CER improvement.")
             break
-    print(f"Done. Best subset CER {best_cer:.4f}. Evaluate {best_dir} on full validation with scripts/evaluate_ocr_checkpoints.py.")
+    print(f"Done. Best selection CER {best_cer:.4f}. Evaluate {best_dir} on full validation with scripts/evaluate_ocr_checkpoints.py.")
 
 
 if __name__ == "__main__":

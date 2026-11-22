@@ -181,6 +181,32 @@ and `outputs/evaluation/error_analysis_stage1_v2_beam4_suppress_20261027/report.
   steps), 10 epochs, patience 4; everything else unchanged. Same 500-line
   selection subset and decoder, so its history is directly comparable.
 
+#### Phase 2 rerun results (2026-11-21): run `stage1_v3_20261121`
+
+The fix for the overfitting above: same recipe, peak LR 1e-5, 5% warmup, 10
+epochs, mild augmentation at p=0.5, initialised from `trocr-base-stage1`.
+
+- **Both gates passed.** Full validation (2,078 lines), best_model = epoch 10,
+  `beam4_suppress`: **CER 3.10%, WER 7.93%** (strict 3.23% / 8.33%;
+  punctuation ignored 2.95% / 6.85%), 0% empty, 0% repeated phrases.
+  `beam4_penalty_norepeat3_suppress` is the same to three decimals (3.11% /
+  7.96%), so n-gram blocking still does not matter.
+  (`outputs/evaluation/validation_full_stage1_v3_20261121/summary.json`.)
+- **The CER < 10% and WER < 10% targets are met on IAM validation**, without
+  LM rescoring. The test split stays sealed until the user calls the final run.
+- **No overfitting this time:** the 500-line selection CER fell every epoch
+  (4.62, 4.01, 3.65, 3.47, 3.51, 3.51, 3.48, 3.32, 3.24, 3.19), so epoch 10 is
+  the best model and the run was still improving when it ended. 10 epochs,
+  about 20 min each after the first.
+- **In the app since 2026-11-22:** `APP_CHECKPOINT` points at this checkpoint
+  and the B1 doubtful-word thresholds were retuned for it (first word < 0.61,
+  others < 0.50; 9.2% of correct words flagged, 74.3% of wrong words caught on
+  the held-out half:
+  `outputs/evaluation/word_confidence_val500_budget09_stage1_v3_20261122`).
+- **What is left is not IAM.** On real phone photos the same checkpoint scores
+  CER 0.40 end to end (see `docs/REAL_WORLD_PLAN.md`), which is why v4 trains on
+  a mixture of IAM, real photos and synthetic lines rather than on IAM alone.
+
 ### Phase 3: Push WER below 10%
 Try these in order, measuring each one on validation:
 1. **N-best + language-model rescoring:** take 5–10 beams per line with

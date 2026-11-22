@@ -18,13 +18,47 @@ from src.training.recipe import encode_label
 REQUIRED_COLUMNS = {"image_path", "text", "writer_id", "form_id", "line_id"}
 
 
-class IAMTrOCRDataset(Dataset[dict[str, torch.Tensor]]):
-    """Load one IAM split CSV and prepare samples for a TrOCR model.
+def build_sample(
+    image: Image.Image,
+    text: str,
+    processor: TrOCRProcessor,
+    *,
+    max_target_length: int,
+    label_format: str,
+    preprocessing: str,
+    augment: Callable[[Image.Image], Image.Image] | None = None,
+    photo_augment: Callable[[Image.Image], Image.Image] | None = None,
+) -> dict[str, torch.Tensor]:
+    """One training sample from a raw line image and its transcript.
 
-    Images get the shared ``preprocessing`` and then, for training only, the
-    optional ``augment`` callable. Labels are unpadded token ids in
-    ``label_format`` (see ``src.config.LABEL_FORMATS``); batch them with
-    ``src.training.recipe.collate_batch``.
+    The order is the order reality uses: ``photo_augment`` works on the RGB
+    photo (ink colour, ruled paper, shadow, camera), then the shared
+    ``preprocessing`` greyscales and autocontrasts it exactly as the app does,
+    then ``augment`` applies the mild training-only transforms. Shared by every
+    dataset in the mix so a line is prepared the same way wherever it came from.
+    """
+    if photo_augment is not None:
+        image = photo_augment(image)
+    image = prepare_line_image(image, preprocessing)
+    if augment is not None:
+        image = augment(image)
+    return {
+        "pixel_values": processor(images=image, return_tensors="pt").pixel_values.squeeze(0),
+        "labels": encode_label(processor.tokenizer, text, label_format, max_target_length),
+    }
+
+
+class IAMTrOCRDataset(Dataset[dict[str, torch.Tensor]]):
+    """Load one split CSV (IAM, GNHK or school_notebooks) and prepare samples for TrOCR.
+
+    Images get the optional ``photo_augment``, the shared ``preprocessing`` and
+    then, for training only, the optional ``augment`` callable. Labels are
+    unpadded token ids in ``label_format`` (see ``src.config.LABEL_FORMATS``);
+    batch them with ``src.training.recipe.collate_batch``.
+
+    ``project_root`` is the directory relative paths in the CSV resolve against,
+    so a derived dataset (``data/derived/<name>/lines/<split>.csv`` with crops
+    under ``data/derived/<name>/gt_crops``) is loaded by pointing it there.
     """
 
     def __init__(
@@ -37,6 +71,7 @@ class IAMTrOCRDataset(Dataset[dict[str, torch.Tensor]]):
         label_format: str = DEFAULT_LABEL_FORMAT,
         preprocessing: str = TRAINING_PREPROCESSING,
         augment: Callable[[Image.Image], Image.Image] | None = None,
+        photo_augment: Callable[[Image.Image], Image.Image] | None = None,
     ) -> None:
         self.csv_path = Path(csv_path).resolve()
         if not self.csv_path.is_file():
@@ -47,6 +82,7 @@ class IAMTrOCRDataset(Dataset[dict[str, torch.Tensor]]):
         self.label_format = label_format
         self.preprocessing = preprocessing
         self.augment = augment
+        self.photo_augment = photo_augment
         self.data = pd.read_csv(self.csv_path)
         missing_columns = REQUIRED_COLUMNS - set(self.data.columns)
         if missing_columns:
@@ -74,9 +110,8 @@ class IAMTrOCRDataset(Dataset[dict[str, torch.Tensor]]):
             return source.convert("RGB")
 
     def __getitem__(self, index: int) -> dict[str, torch.Tensor]:
-        image = prepare_line_image(self.load_image(index), self.preprocessing)
-        if self.augment is not None:
-            image = self.augment(image)
-        pixel_values = self.processor(images=image, return_tensors="pt").pixel_values.squeeze(0)
-        labels = encode_label(self.processor.tokenizer, self.text(index), self.label_format, self.max_target_length)
-        return {"pixel_values": pixel_values, "labels": labels}
+        return build_sample(
+            self.load_image(index), self.text(index), self.processor,
+            max_target_length=self.max_target_length, label_format=self.label_format,
+            preprocessing=self.preprocessing, augment=self.augment, photo_augment=self.photo_augment,
+        )

@@ -67,9 +67,13 @@ for _bos_prefix, _tag in ((False, "suppress"), (True, "bos_suppress")):
             )
 
 
-# Checkpoint loaded by the desktop review app: Phase 2 run, epoch 1 (eos_start
-# labels). Full validation, beam4_suppress: CER 5.36%, WER 12.43%, 0% empty.
-APP_CHECKPOINT = PROJECT_ROOT / "outputs" / "checkpoints" / "stage1_v2_20261025" / "best_model"
+# Checkpoint loaded by the desktop review app: Phase 2 recipe rerun at peak LR
+# 1e-5 (stage1_v3, epoch 10, eos_start labels). Full validation,
+# beam4_suppress: CER 3.10%, WER 7.93%, 0% empty
+# (outputs/evaluation/validation_full_stage1_v3_20261121/summary.json).
+# It replaced stage1_v2_20261025/best_model (CER 5.36%, WER 12.43%) on
+# 2026-11-22; the doubtful-word thresholds below were retuned for it.
+APP_CHECKPOINT = PROJECT_ROOT / "outputs" / "checkpoints" / "stage1_v3_20261121" / "best_model"
 
 # Decoders offered in the desktop review app (scripts/run_ocr_app.py). The
 # default won full validation for APP_CHECKPOINT (tied with the n-gram-blocking
@@ -89,10 +93,12 @@ APP_DEFAULT_DECODER = APP_DECODER_CHOICES[0]
 # correct; APP_CHECKPOINT does not, so the two are now close).
 # Calibrated with scripts/tune_word_confidence.py on 500 validation lines, seed
 # 13, budget 9% of correct words (APP_CHECKPOINT, APP_DEFAULT_DECODER; fitted on
-# 250 lines, reported on the other 250: 10.1% of correct words flagged, 75.7%
-# of wrong words caught). outputs/evaluation/word_confidence_val500_budget09_stage1_v2_20261027.
+# 250 lines, reported on the other 250: 9.2% of correct words flagged, 74.3%
+# of wrong words caught). Retuned for stage1_v3 on 2026-11-22:
+# outputs/evaluation/word_confidence_val500_budget09_stage1_v3_20261122.
+# (stage1_v2 used 0.53 / 0.50 from the 20261027 run.)
 # Re-run the tuning after any retrain or decoder change.
-DOUBTFUL_FIRST_WORD_THRESHOLD = 0.53
+DOUBTFUL_FIRST_WORD_THRESHOLD = 0.61
 DOUBTFUL_WORD_THRESHOLD = 0.50
 
 

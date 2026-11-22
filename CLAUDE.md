@@ -74,16 +74,24 @@ At the end of each phase, list cleanup candidates with their sizes, then
 Never delete anything under `data/`, or the only copy of a checkpoint that a
 reported result depends on.
 
-## Known state (2026-10-27)
-- Phase 2 run `outputs/checkpoints/stage1_v2_20261025` (eos_start labels,
-  peak LR 3e-5): best_model = epoch 1. Full validation, `beam4_suppress`:
-  CER 5.36%, WER 12.43%, 0% empty (strict 5.53% / 12.92%; punctuation
-  ignored WER 11.07%). It overfit after epoch 1 (LR too high).
-- The app uses this checkpoint (`APP_CHECKPOINT` in `src/config.py`).
-- `outputs/checkpoints/{best_model,latest_checkpoint}` are the old run
-  (lr 5e-5, `<s>`-start labels; CER 44.7% from the `<s>` loop). Historical only.
-- Phase 3 step 1 done: 8-best + trigram LM rescoring (`src/lm/`, WikiText-103
-  train in `data/external/`), cross-fitted WER 12.31% → 11.26%. 9.6% of
-  validation lines occur verbatim in IAM train text: always also report the
-  overlap-free subset when an LM uses IAM train text.
-- Next: run `stage1_v3_<date>` (peak LR 1e-5, 5% warmup, 10 epochs).
+## Known state (2026-11-22)
+- **App checkpoint: `outputs/checkpoints/stage1_v3_20261121/best_model`**
+  (`APP_CHECKPOINT`), epoch 10, peak LR 1e-5. Full validation, `beam4_suppress`:
+  CER 3.10%, WER 7.93%, 0% empty (strict 3.23% / 8.33%). Both IAM targets met.
+  B1 thresholds retuned for it: first word < 0.61, others < 0.50.
+- Earlier runs, historical only: `stage1_v2_20261025` (CER 5.36%, WER 12.43%)
+  and `outputs/checkpoints/{best_model,latest_checkpoint}` (the old `<s>` loop).
+- Phase 3 step 1 (n-best + word trigram LM rescoring, `src/lm/`) is built but
+  not in the app. 9.6% of validation lines occur verbatim in IAM train text:
+  always also report the overlap-free subset when an LM uses IAM train text.
+- **Real photos are the open problem:** end-to-end CER about 0.40 on the user's
+  pages. Two fixes landed 2026-11-22: the app trims hand-drawn line boxes to the
+  writing (`trim_box_to_ink`), and training gained crop-margin augmentation.
+- **v4 data mix is ready but not trained.** `src/data/mixture.py` combines IAM
+  train (9,350), GNHK train (5,006), school_notebooks train (1,528) and
+  synthetic lines; `--mix`, `--epoch-lines`, `--photo-aug-prob` and
+  `--init-checkpoint` in `scripts/train.py`. GNHK came from a mirror
+  (`data/derived/gnhk`, image-independent split, training only, never a
+  benchmark). Fonts for synthesis: `data/external/fonts` (SIL OFL).
+- `--num-workers 2` is verified on this machine (spawned workers, per-worker
+  augmentation seeds); the mixture needs it to stay GPU-bound.

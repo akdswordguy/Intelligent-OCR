@@ -48,6 +48,17 @@ Target: CER < 10% and WER < 10% on full validation (2,078 lines). Roadmap:
   5.22% (beam8 top-1 → rescored); punctuation ignored WER 9.94%. On lines with
   no text overlap with IAM train, WER 13.72% → 13.05% and CER unchanged. Not
   yet in the app; the same LM is meant for B2 auto-correct.
+- **Phase 2 rerun done (2026-11-21)**, `outputs/checkpoints/stage1_v3_20261121/best_model`
+  (epoch 10, peak LR 1e-5). Full validation (2,078 lines), `beam4_suppress`:
+  **CER 3.10%, WER 7.93%**, 0% empty; strict 3.23% / 8.33%. **Both targets met
+  on IAM validation.** The app loads this checkpoint since 2026-11-22, with
+  re-tuned doubtful-word thresholds (first word < 0.61, others < 0.50).
+- **v4 data mix built (2026-11-22)** for real-photo accuracy: IAM 40%, GNHK
+  27%, school_notebooks 8%, synthetic 25% (`src/data/mixture.py`), with
+  photo-realistic augmentation (`src/data/photo_augmentation.py`) and
+  handwriting-font synthesis of names, usernames and technical words
+  (`src/data/synthetic.py`). Preview a run's data with
+  `scripts/preview_training_samples.py`.
 - **Loose line boxes (2026-11-22):** recognition is sensitive to how much blank
   paper surrounds a line. The app now trims every box the user draws back to the
   writing plus a standard margin, and training gained a random crop-margin
