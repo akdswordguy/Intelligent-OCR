@@ -27,6 +27,7 @@ from src.application.mvp_pipeline import (
     retry_region,
     straighten_page,
     suspicion_flags,
+    trim_region_box,
 )
 from src.application.review import issue_summary, line_segments, load_user_dictionary
 from src.application.review_editor import ReviewEditor
@@ -556,6 +557,10 @@ class OCRReviewApp:
         if image_box[2] - image_box[0] < 5 or image_box[3] - image_box[1] < 5:
             self.status.set("Line box is too small; draw a larger rectangle.")
             return
+        # A hand-drawn box is looser than any crop the recogniser was trained
+        # on, so keep the writing plus a standard margin and drop the rest.
+        drawn_box = image_box
+        image_box = trim_region_box(page, image_box)
         candidate = LineRegion(image_box)
         if is_page_sized_region(page, candidate):
             self.status.set("That box is too large to be one line. Zoom in and draw separate boxes for each text line.")
@@ -568,6 +573,9 @@ class OCRReviewApp:
         self.selected_region_index = len(page.regions) - 1
         self._render_page()
         self._update_status()
+        drawn_height = drawn_box[3] - drawn_box[1]
+        if drawn_height and (image_box[3] - image_box[1]) < drawn_height * 0.9:
+            self.status.set(f"Line box {len(page.regions)} trimmed to the writing it contains.")
 
     def _change_page(self, direction: int) -> None:
         if self.document is None:

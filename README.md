@@ -48,6 +48,11 @@ Target: CER < 10% and WER < 10% on full validation (2,078 lines). Roadmap:
   5.22% (beam8 top-1 → rescored); punctuation ignored WER 9.94%. On lines with
   no text overlap with IAM train, WER 13.72% → 13.05% and CER unchanged. Not
   yet in the app; the same LM is meant for B2 auto-correct.
+- **Loose line boxes (2026-11-22):** recognition is sensitive to how much blank
+  paper surrounds a line. The app now trims every box the user draws back to the
+  writing plus a standard margin, and training gained a random crop-margin
+  augmentation for the v4 run (`--margin-prob`). Measured on real pages in
+  [docs/REAL_WORLD_PLAN.md](docs/REAL_WORLD_PLAN.md) §5.
 - Review app: line detection v3 (phone photos), per-word confidence (B1) and
   the Word-style review editor (B3). The app now loads the Phase 2 checkpoint
   with `beam4_suppress` and re-tuned doubtful-word thresholds. Auto-correct (B2) is next.

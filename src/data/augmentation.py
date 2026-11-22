@@ -4,6 +4,10 @@ Each transform fires independently with probability ``probability`` (plan:
 0.5): rotation, elastic distortion, blur, stroke thickening/thinning,
 brightness/contrast jitter and horizontal shear. Applied after the shared
 preprocessing, so the contrast jitter is not undone by autocontrast.
+
+``margin`` (v4) is the exception with its own ``margin_probability``: it pads
+the crop, so it makes the model tolerant of how tightly a line is boxed rather
+than changing the writing.
 """
 
 from __future__ import annotations
@@ -69,23 +73,62 @@ def _jitter(image: Image.Image, rng: random.Random) -> Image.Image:
     return ImageEnhance.Contrast(image).enhance(rng.uniform(0.75, 1.25))
 
 
-TRANSFORMS = (("rotate", _rotate), ("elastic", _elastic), ("blur", _blur), ("stroke", _stroke), ("jitter", _jitter), ("shear", _shear))
+# Random crop-margin augmentation (v4). IAM crops are cut at the writing's
+# bounding box +-10 px, so the model only ever saw tight lines and read a
+# loosely boxed "An apple a day keeps doctor away." as "An angle a day ...".
+# Extra padding is drawn per side as a fraction of the crop height: generous
+# above and below (where a hand-drawn box is loosest), less at the sides.
+MARGIN_VERTICAL_RANGE = (0.0, 0.6)
+MARGIN_HORIZONTAL_RANGE = (0.0, 0.3)
+
+
+def _background(image: Image.Image) -> int:
+    """The crop's own paper level: the median of its border pixels, not pure white."""
+    pixels = np.asarray(image)
+    return int(np.median(np.concatenate([pixels[0], pixels[-1], pixels[:, 0], pixels[:, -1]])))
+
+
+def _margin(image: Image.Image, rng: random.Random) -> Image.Image:
+    """Pad the crop with its own background, as a box drawn loosely around the line would."""
+    width, height = image.size
+    top, bottom = (round(rng.uniform(*MARGIN_VERTICAL_RANGE) * height) for _ in range(2))
+    left, right = (round(rng.uniform(*MARGIN_HORIZONTAL_RANGE) * height) for _ in range(2))
+    if not (top or bottom or left or right):
+        return image
+    padded = Image.new(image.mode, (width + left + right, height + top + bottom), _background(image))
+    padded.paste(image, (left, top))
+    return padded
+
+
+# ``margin`` is last: the other transforms model the writing on the page, which
+# happens before anyone draws a box around it.
+TRANSFORMS = (("rotate", _rotate), ("elastic", _elastic), ("blur", _blur), ("stroke", _stroke), ("jitter", _jitter), ("shear", _shear), ("margin", _margin))
 
 
 class LineAugmenter:
-    """Callable PIL -> PIL (RGB) augmentation. ``probability=0`` returns the image unchanged."""
+    """Callable PIL -> PIL (RGB) augmentation.
 
-    def __init__(self, probability: float = 0.5, seed: int | None = None) -> None:
-        if not 0 <= probability <= 1:
-            raise ValueError("Augmentation probability must be in [0, 1].")
+    ``margin_probability`` defaults to ``probability``; set it on its own to
+    ablate the crop-margin augmentation. Both at 0 returns the image unchanged.
+    """
+
+    def __init__(self, probability: float = 0.5, seed: int | None = None, *, margin_probability: float | None = None) -> None:
+        if margin_probability is None:
+            margin_probability = probability
+        if not 0 <= probability <= 1 or not 0 <= margin_probability <= 1:
+            raise ValueError("Augmentation probabilities must be in [0, 1].")
         self.probability = probability
+        self.margin_probability = margin_probability
         self.rng = random.Random(seed)
 
+    def probability_of(self, name: str) -> float:
+        return self.margin_probability if name == "margin" else self.probability
+
     def __call__(self, image: Image.Image) -> Image.Image:
-        if self.probability == 0:
+        if self.probability == 0 and self.margin_probability == 0:
             return image
         gray = image.convert("L")
-        for _, transform in TRANSFORMS:
-            if self.rng.random() < self.probability:
+        for name, transform in TRANSFORMS:
+            if self.rng.random() < self.probability_of(name):
                 gray = transform(gray, self.rng)
         return gray.convert("RGB")

@@ -776,3 +776,108 @@ DETECTORS["v3"] = detect_text_lines_v3
 
 # The detector used by the app, page OCR and evaluation defaults.
 detect_text_lines = detect_text_lines_v3
+
+# --- Hand-drawn box trimming -------------------------------------------------
+# A box drawn by hand in the review app is much looser than a detector box, and
+# the recogniser is sensitive to how much blank paper surrounds the writing
+# (a loose box around "An apple a day keeps doctor away." read as
+# "An angle a day ..."). Trimming a drawn box back to its writing gives the
+# model the kind of crop it was trained on. The row profile is read exactly as
+# the detector reads one of its bands, so a drawn box and a detected box end up
+# cut the same way.
+
+# Margin kept on every side, as a fraction of the trimmed ink height. IAM line
+# crops were cut at the writing's bounding box +-10 px, about 10% of a typical
+# IAM line height, so this reproduces what the recogniser saw in training.
+INK_MARGIN_FRACTION = 0.10
+# The band ends where the row ink falls under ROW_TRIM_FRACTION, which clips
+# the tips of ascenders and descenders; reach this much further (as a fraction
+# of the band height) for any ink beyond it. The limit is what keeps a photo's
+# ink baseline, present in every row, from undoing the trim.
+BOX_TIP_REACH = 0.25
+# Below this size there is nothing to measure; the box is used as drawn.
+MIN_TRIM_BOX_SIDE = 20
+
+
+def _ink_band(profile: np.ndarray, peak: float, centre: float) -> tuple[int, int]:
+    """The rows of the one line the box is drawn around.
+
+    Bands are cut where the row ink falls under ``ROW_TRIM_FRACTION`` of the
+    busiest row, as the detector cuts one of its own bands. The band the box is
+    centred on wins: the user aims a box at a line, and a neighbouring line
+    caught at the edge of the box may well carry more ink than a short line. If
+    the centre falls in a gap, the nearest band wins, weighted by its ink, so
+    that an off-centre box lands on the writing rather than on a descender tail
+    or a speck.
+    """
+    bands = _runs(profile >= max(1.0, peak * ROW_TRIM_FRACTION))
+    if not bands:
+        return 0, len(profile)
+    centred = [band for band in bands if band[0] <= centre < band[1]]
+    top, bottom = centred[0] if centred else max(
+        bands,
+        key=lambda band: float(profile[band[0]:band[1]].sum()) / (1 + min(abs(band[0] - centre), abs(band[1] - centre))),
+    )
+    reach = max(1, int(round((bottom - top) * BOX_TIP_REACH)))
+    limit = max(0, top - reach)
+    while top > limit and profile[top - 1] > 0:
+        top -= 1
+    limit = min(len(profile), bottom + reach)
+    while bottom < limit and profile[bottom] > 0:
+        bottom += 1
+    return int(top), int(bottom)
+
+
+def trim_box_to_ink(
+    image: Image.Image,
+    box: tuple[int, int, int, int],
+    margin: float = INK_MARGIN_FRACTION,
+) -> tuple[int, int, int, int]:
+    """Shrink a hand-drawn line box to the writing inside it plus a standard margin.
+
+    Ruled lines and show-through inside the box are ignored, so blank ruled
+    paper above and below the writing is trimmed away. The margin may reach a
+    little outside the drawn box (never outside the page). The box is returned
+    unchanged when it is tiny or when no ink is found in it.
+    """
+    width, height = image.size
+    x0, y0, x1, y1 = (max(0, min(width, box[0])), max(0, min(height, box[1])),
+                      max(0, min(width, box[2])), max(0, min(height, box[3])))
+    if x1 - x0 < MIN_TRIM_BOX_SIDE or y1 - y0 < MIN_TRIM_BOX_SIDE:
+        return box
+    region = image.convert("RGB").crop((x0, y0, x1, y1))
+    rgb = np.asarray(region)
+    gray = np.asarray(ImageOps.autocontrast(ImageOps.grayscale(region)), dtype=np.uint8)
+    box_height, box_width = gray.shape
+    ink = sauvola_ink(gray, _odd(max(15, max(gray.shape) * 0.02)))
+    # Ruled lines run across the whole box and would own the row profile;
+    # writing never does. Vertical rules are left alone: a letter stem is as
+    # tall as a tight box, so there is no safe length rule for them, and the
+    # band threshold below ignores the little ink they add to each row.
+    ink = remove_long_runs(ink, int(box_width * 0.5), axis=1)
+    ink = drop_faint_ink(rgb, ink)
+    if int(ink.sum()) < max(10, int(box_width * box_height * 0.0002)):
+        return box
+
+    smeared = smear_rows(ink, max(3, int(box_width * 0.02)))
+    profile = smeared.sum(axis=1)
+    peak = float(profile.max())
+    if peak <= 0:
+        return box
+    top, bottom = _ink_band(profile, peak, (y1 - y0) / 2)
+    ink_height = bottom - top
+    columns = smeared[top:bottom].sum(axis=0)
+    total = float(columns.sum())
+    keep = [
+        (start, end) for start, end in _runs(columns > 0)
+        if columns[start:end].sum() >= total * 0.01 or end - start >= ink_height * 0.5
+    ]
+    if not keep:
+        return box
+    left, right = keep[0][0], keep[-1][1]
+
+    pad = max(2, int(round(ink_height * margin)))
+    return (
+        max(0, x0 + left - pad), max(0, y0 + top - pad),
+        min(width, x0 + right + pad), min(height, y0 + bottom + pad),
+    )

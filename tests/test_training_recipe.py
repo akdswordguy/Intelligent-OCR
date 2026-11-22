@@ -12,7 +12,7 @@ from PIL import Image, ImageDraw
 
 from scripts.train import parse_args
 from src.config import DEFAULT_LABEL_FORMAT, RECIPE_FILENAME
-from src.data.augmentation import LineAugmenter
+from src.data.augmentation import MARGIN_HORIZONTAL_RANGE, MARGIN_VERTICAL_RANGE, LineAugmenter
 from src.data.preprocessing import prepare_line_image
 from src.inference.trocr_inference import TrOCRInference
 from src.training.recipe import (
@@ -116,6 +116,8 @@ class LossAndScheduleTests(unittest.TestCase):
         args = parse_args([])
         self.assertEqual((args.batch_size * args.gradient_accumulation_steps, args.epochs, args.patience), (16, 20, 4))
         self.assertEqual((args.label_smoothing, args.warmup_ratio, args.weight_decay), (0.1, 0.1, 0.01))
+        # Crop-margin augmentation follows --augment-prob unless it is set on its own.
+        self.assertEqual((args.augment_prob, args.margin_prob), (0.5, None))
         self.assertTrue(args.gradient_checkpointing)
 
 
@@ -135,6 +137,30 @@ class AugmentationTests(unittest.TestCase):
         self.assertLess(first.height, image.height * 2.5)
         # The background stays paper-like.
         self.assertGreater(np.asarray(first.convert("L")).mean(), 180)
+
+    def test_margin_pads_the_crop_without_touching_the_writing(self):
+        image = prepare_line_image(_line_image(), "autocontrast_grayscale")
+        padded = LineAugmenter(0.0, seed=5, margin_probability=1.0)(image)  # margin only
+
+        def dark_pixels(picture):
+            return int((np.asarray(picture.convert("L")) < 128).sum())
+
+        self.assertGreater(padded.height, image.height)
+        self.assertLessEqual(padded.height, image.height * (1 + 2 * MARGIN_VERTICAL_RANGE[1]) + 1)
+        self.assertLessEqual(padded.width, image.width + image.height * 2 * MARGIN_HORIZONTAL_RANGE[1] + 1)
+        # The writing is pasted in unchanged; the new margin is paper.
+        self.assertEqual(dark_pixels(padded), dark_pixels(image))
+        self.assertGreater(np.asarray(padded.convert("L")).mean(), 180)
+
+    def test_margin_probability_defaults_to_the_shared_one_and_can_be_disabled(self):
+        self.assertEqual(LineAugmenter(0.4).probability_of("margin"), 0.4)
+        self.assertEqual(LineAugmenter(0.4, margin_probability=0.0).probability_of("margin"), 0.0)
+        self.assertEqual(LineAugmenter(0.4).probability_of("rotate"), 0.4)
+        image = prepare_line_image(_line_image(), "autocontrast_grayscale")
+        self.assertIs(LineAugmenter(0.0, margin_probability=0.0)(image), image)
+        self.assertIsNot(LineAugmenter(0.0, margin_probability=1.0)(image), image)
+        with self.assertRaises(ValueError):
+            LineAugmenter(0.5, margin_probability=1.5)
 
 
 class EntityTests(unittest.TestCase):

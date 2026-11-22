@@ -8,8 +8,9 @@ import unittest
 import zipfile
 from pathlib import Path
 
+import numpy as np
 import pymupdf
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from src.application.mvp_pipeline import (
     DocumentPage,
@@ -18,11 +19,50 @@ from src.application.mvp_pipeline import (
     RetryResult,
     _proposed_changes,
     _crop_region,
+    detect_page_lines,
     export_document,
     recognize_page,
     retry_region,
     suspicion_flags,
+    trim_region_box,
 )
+
+
+class ManualBoxTrimTests(unittest.TestCase):
+    """A loose hand-drawn box is cut back to the writing before it reaches the recogniser."""
+
+    def _ruled_page(self) -> DocumentPage:
+        image = Image.new("RGB", (700, 400), (252, 250, 245))
+        draw = ImageDraw.Draw(image)
+        for y in range(80, 400, 60):
+            draw.line((20, y, 680, y), fill=(170, 190, 215), width=2)
+        draw.text((60, 170), "An apple a day keeps doctor", fill=(25, 25, 45), font=ImageFont.load_default(size=34))
+        return DocumentPage(page_number=1, image=image, page_size_points=(525, 300))
+
+    @staticmethod
+    def _ink_fraction(image: Image.Image) -> float:
+        pixels = np.asarray(image.convert("L"))
+        return float((pixels < 128).mean())
+
+    def test_trimmed_box_gives_the_recogniser_a_line_shaped_crop(self) -> None:
+        page = self._ruled_page()
+        loose = (30, 90, 690, 390)
+        trimmed = trim_region_box(page, loose)
+
+        self.assertLess(trimmed[3] - trimmed[1], (loose[3] - loose[1]) * 0.35)
+        # The same writing now fills far more of the crop that is recognized.
+        loose_crop = _crop_region(page, LineRegion(loose))
+        trimmed_crop = _crop_region(page, LineRegion(trimmed))
+        self.assertGreater(self._ink_fraction(trimmed_crop), self._ink_fraction(loose_crop) * 2.5)
+
+    def test_detector_boxes_are_left_alone(self) -> None:
+        page = self._ruled_page()
+        detected = detect_page_lines(page).boxes
+        self.assertTrue(detected)
+        for box in detected:
+            trimmed = trim_region_box(page, box)
+            for edge, trimmed_edge in zip(box, trimmed):
+                self.assertLessEqual(abs(edge - trimmed_edge), 6)
 
 
 class OCRExportTests(unittest.TestCase):

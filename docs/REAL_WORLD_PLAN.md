@@ -125,6 +125,15 @@ In order of expected value per effort:
    green) via colour transforms, watermark overlay, shadow gradients,
    perspective/shear, motion and defocus blur, JPEG artefacts, downscale to
    20–30 px x-height, show-through. Apply to about 50% of IAM training lines.
+
+   **Done 2026-11-22: random crop margins, for the v4 run.** IAM crops are cut
+   at the writing's bounding box ±10 px, so every line the model has ever seen
+   was tightly boxed, and a loosely boxed line is read as something else
+   entirely (below). `src/data/augmentation.py` now has a `margin` transform:
+   extra paper above and below (0–60% of the crop height per side) and at the
+   sides (0–30%), filled with the crop's own paper colour, applied after the
+   transforms that model the writing itself. It fires at `--augment-prob` like
+   the others, and `--margin-prob` sets or ablates it on its own.
 3. **Add real-world lines to training:**
    - GNHK train line crops (licence permitting);
    - **IAM-OnDB** offline line images (221 writers, 13,049 lines, different
@@ -165,6 +174,24 @@ In order of expected value per effort:
 ≥ 70% of wrong words highlighted. Keep IAM validation within 0.5 CER points of the best model.
 
 ## 5. Step R3: real-world page features
+
+**How tightly a line is boxed is itself a real-world problem** (measured
+2026-11-22). On the five pages with transcripts that align line-for-line with
+detection (`apple`, `complex`, `akd`, `name`, `bio2`: 19 lines,
+`stage1_v3_20261121/best_model`, `beam4_suppress`), growing every detector box
+by 30% of its height above and below — a loosely drawn box — raised CER from
+0.402 to 0.587 (0.648 at 60%). `An apple a day keeps doctor away.` came back as
+`for smokers, day, keeps today. ...`. Trimming those boxes back to the writing
+plus a standard margin recovers most of it: CER 0.433 at 30% and 0.497 at 60%
+(stage1_v2: 0.580 → 0.473 and 0.668 → 0.517). The app does this to every box
+the user draws (`trim_box_to_ink`, boxes from the detector are already cut to
+the ink), and the v4 training run adds the matching margin augmentation (§4.2),
+so both sides of the problem are covered. Overlays:
+`outputs/debug/box_trim_20261122/`.
+
+Trimming picks the band of ink the box is **centred** on, so a box that is
+drawn more over its neighbour than over the line meant still follows the
+neighbour; on a dense page (bio2) that limits the gain.
 
 Seen in the samples so far:
 - **Crossed-out words** (image1: struck "Pep"). Detect strike-throughs on

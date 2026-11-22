@@ -20,7 +20,7 @@ from src.config import TRAINING_PREPROCESSING
 from src.data.preprocessing import prepare_line_image
 from src.application.review import ReviewWord, build_line_words
 from src.inference.word_confidence import LineConfidence
-from src.inference.line_detection import LineDetection, detect_text_lines, needs_straightening, pad_to_line_aspect
+from src.inference.line_detection import LineDetection, detect_text_lines, needs_straightening, pad_to_line_aspect, trim_box_to_ink
 from src.inference.page_geometry import Rectification, rectify_page
 
 
@@ -178,6 +178,15 @@ def is_page_sized_region(page: DocumentPage, region: LineRegion) -> bool:
         height >= page.image.height * 0.35
         or region_area >= page_area * 0.55
     )
+
+
+def trim_region_box(page: DocumentPage, bbox: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    """A hand-drawn box shrunk to the writing inside it plus the standard margin.
+
+    Detector boxes are already cut to the ink; this is for boxes the user draws,
+    which are looser than any crop the recogniser was trained on.
+    """
+    return trim_box_to_ink(page.image, bbox)
 
 
 def detect_page_lines(page: DocumentPage) -> LineDetection:

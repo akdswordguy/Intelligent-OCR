@@ -70,6 +70,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--label-format", choices=tuple(LABEL_FORMATS), default=DEFAULT_LABEL_FORMAT)
     parser.add_argument("--preprocessing", choices=PREPROCESSORS, default=TRAINING_PREPROCESSING)
     parser.add_argument("--augment-prob", type=float, default=0.5, help="Probability of each augmentation; 0 disables augmentation.")
+    parser.add_argument("--margin-prob", type=float, default=None, help="Probability of the random crop-margin augmentation (default: --augment-prob); 0 disables it.")
     parser.add_argument("--precision", choices=("auto", "bf16", "fp16", "fp32"), default="auto", help="auto = bf16 if supported, else fp16 (CUDA), else fp32.")
     parser.add_argument("--no-gradient-checkpointing", dest="gradient_checkpointing", action="store_false")
     parser.add_argument("--val-decoder", choices=tuple(DECODERS), default=TRAINING_VALIDATION_DECODER)
@@ -93,6 +94,8 @@ def check_args(args: argparse.Namespace) -> None:
         raise ValueError("learning rate must be positive; weight decay and min-delta nonnegative.")
     if not 0 <= args.warmup_ratio < 1 or not 0 <= args.label_smoothing < 1 or not 0 <= args.augment_prob <= 1:
         raise ValueError("warmup ratio and label smoothing must be in [0, 1); augment-prob in [0, 1].")
+    if args.margin_prob is not None and not 0 <= args.margin_prob <= 1:
+        raise ValueError("margin-prob must be in [0, 1].")
 
 
 def pick_dtype(precision: str, device: torch.device) -> torch.dtype | None:
@@ -228,7 +231,11 @@ def main(argv: list[str] | None = None) -> None:
 
     processed_dir = PROJECT_ROOT / "data" / "processed"
     print(f"Writer-independent split check passed: {validate_writer_independent_splits(processed_dir)}")
-    augment = LineAugmenter(args.augment_prob, seed=args.seed) if args.augment_prob > 0 else None
+    margin_prob = args.augment_prob if args.margin_prob is None else args.margin_prob
+    augment = (
+        LineAugmenter(args.augment_prob, seed=args.seed, margin_probability=margin_prob)
+        if args.augment_prob > 0 or margin_prob > 0 else None
+    )
     common = dict(label_format=args.label_format, preprocessing=args.preprocessing)
     train_dataset = limit_dataset(IAMTrOCRDataset(processed_dir / "train.csv", processor, augment=augment, **common), args.max_train_samples)
     validation_dataset = IAMTrOCRDataset(processed_dir / "validation.csv", processor, **common)
