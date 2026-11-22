@@ -29,7 +29,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from src.data.line_crops import MAX_INK_OUTSIDE, ink_outside_fraction, mask_outside_polygons
+from src.data.line_crops import MAX_INK_OUTSIDE, ink_outside_fraction, mask_outside_polygons, matches_its_words
 
 MARKER = re.compile(r"%[A-Za-z]+%")
 HANDWRITTEN = "H"
@@ -254,7 +254,12 @@ def crop_line_measured(
     outside = ink_outside_fraction(trimmed, local) if local else 0.0
     if outside > max_ink_outside:
         return None, outside
-    return (mask_outside_polygons(trimmed, local) if mask_polygons else trimmed), outside
+    result = mask_outside_polygons(trimmed, local) if mask_polygons else trimmed
+    if not matches_its_words(result):
+        # The polygons and the writing disagree: the crop shows a ruled line or
+        # a stray mark, not the words the transcript names.
+        return None, outside
+    return result, outside
 
 
 def _edge_colour(image: Image.Image) -> tuple[int, int, int]:

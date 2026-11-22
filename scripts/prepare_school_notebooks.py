@@ -48,7 +48,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.data.line_crops import MAX_INK_OUTSIDE, REPORT_THRESHOLDS, ink_outside_fraction, mask_outside_polygons  # noqa: E402
+from src.data.line_crops import (  # noqa: E402
+    MAX_INK_OUTSIDE, REPORT_THRESHOLDS, ink_outside_fraction, mask_outside_polygons, matches_its_words,
+)
 from src.data.school_notebooks import PageLines, SPLITS, load_split, pad_box  # noqa: E402
 
 # Line crops shorter than this are dropped (the app warns below 30 px).
@@ -159,6 +161,8 @@ def write_page_outputs(
                     continue
                 if mask_polygons:
                     crop = mask_outside_polygons(crop, polygons)
+                if not matches_its_words(crop):
+                    continue  # the polygons and the writing disagree
             crop_path = crops_dir / f"{index:04d}.png"
             crop.save(crop_path)
             rows.append({

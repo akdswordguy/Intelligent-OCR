@@ -9,7 +9,9 @@ import numpy as np
 from PIL import Image
 
 from src.data.gnhk import MIN_LINE_HEIGHT, GNHKWord, build_lines, cluster_rows, rotate_points, usable
-from src.data.line_crops import ink_mask, ink_outside_fraction, mask_outside_polygons, polygon_mask
+from src.data.line_crops import (
+    ink_column_coverage, ink_mask, ink_outside_fraction, mask_outside_polygons, matches_its_words, polygon_mask,
+)
 from src.data.mixture import MixedLineDataset, build_plan, parse_mix
 from src.data.photo_augmentation import (
     BASELINE_BAND, MIN_SMALL_HEIGHT, PhotoAugmenter, _low_resolution, _ruled_lines, is_legible,
@@ -141,6 +143,23 @@ class LineCropMaskingTests(unittest.TestCase):
         self.assertTrue(mask[16 - 8, 90] > 0, "the margin should reach above the polygon")
         self.assertTrue(mask[54 + 8, 90] > 0, "the margin should reach below the polygon")
         self.assertEqual(mask[85, 250], 0, "the neighbouring line stays outside")
+
+    def test_a_crop_whose_ink_does_not_span_it_is_refused(self) -> None:
+        from PIL import ImageDraw
+
+        # A real line crop is cut to its words, so ink runs across it.
+        line = Image.new("RGB", (400, 60), (250, 249, 245))
+        draw = ImageDraw.Draw(line)
+        for start in range(10, 380, 70):
+            draw.rectangle((start, 18, start + 55, 44), fill=(35, 35, 55))
+        self.assertGreater(ink_column_coverage(line), 0.5)
+        self.assertTrue(matches_its_words(line))
+
+        # A crop holding only a ruled line, the way a misplaced polygon leaves it.
+        stray = Image.new("RGB", (400, 60), (250, 249, 245))
+        ImageDraw.Draw(stray).line((40, 0, 46, 60), fill=(60, 70, 140), width=5)
+        self.assertLess(ink_column_coverage(stray), 0.2)
+        self.assertFalse(matches_its_words(stray))
 
     def test_blank_crop_has_no_ink_and_no_outside_fraction(self) -> None:
         blank = Image.new("RGB", (120, 40), (250, 250, 245))

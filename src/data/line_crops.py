@@ -36,6 +36,12 @@ POLYGON_MARGIN = 0.14
 # several thresholds so this can be revisited.
 MAX_INK_OUTSIDE = 0.60
 REPORT_THRESHOLDS = (0.10, 0.20, 0.40, 0.60)
+# A line crop's ink should run across the crop, because the crop is cut to the
+# words' own polygons. When it does not, the polygons and the writing disagree:
+# the crop holds a ruled line or a stray mark while its transcript names words
+# that are not in the picture. Measured on GNHK, real lines cover 0.69-0.92 of
+# their columns and the broken ones 0.17-0.23.
+MIN_INK_COLUMN_COVERAGE = 0.45
 # The mask edge is softened by this fraction of the margin, so the paper fill
 # fades into the photo's own shading instead of leaving a rectangle per word.
 FEATHER = 0.5
@@ -49,6 +55,19 @@ def ink_mask(image: Image.Image) -> np.ndarray:
     if paper - writing < 25:  # a blank or washed-out crop has no ink to speak of
         return np.zeros(grey.shape, dtype=bool)
     return grey < (paper + writing) / 2
+
+
+def ink_column_coverage(image: Image.Image) -> float:
+    """Share of the crop's columns that hold any ink."""
+    ink = ink_mask(image)
+    if not ink.size:
+        return 0.0
+    return float(ink.any(axis=0).mean())
+
+
+def matches_its_words(image: Image.Image, minimum: float = MIN_INK_COLUMN_COVERAGE) -> bool:
+    """True when the crop's ink spans it, so the picture plausibly shows the words."""
+    return ink_column_coverage(image) >= minimum
 
 
 def polygon_mask(size: tuple[int, int], polygons: list[Polygon], margin: int) -> Image.Image:
