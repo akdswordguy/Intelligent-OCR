@@ -216,7 +216,17 @@ In order of expected value per effort:
    "process cell retinopathy process". Each word is
    drawn on its own layer with its own rotation, scale and baseline offset, ink
    and paper colours vary, and the line is cut to the writing plus an IAM-like
-   margin. None of the word lists come from IAM or LOB (hard rule 5).
+   margin. None of the word lists come from IAM or LOB (hard rule 5), and since
+   2026-11-24 none may come from a benchmark either (hard rule 8):
+   `src/data/blocklist.py` collects every word of the user's ground-truth
+   pages, school_notebooks val/test and IAM validation/test, subtracts what IAM
+   train already contains, and `src/data/synthetic.py` filters every name,
+   username, term, frame and generated line through the 2,414 benchmark-specific
+   words that remain. The first version of these lists was written by reading
+   the user's pages and leaked exactly that vocabulary - Aditya, Kiran,
+   microsporangium, geitonogamy, xenogamy, aniridia, glaucoma and the stem
+   "swordsguy" out of `akdswordsguy` - so those entries were replaced with fresh
+   ones of the same kind, and `tests/test_blocklist.py` fails if any come back.
    Deterministic: index + seed always give the same line. About 29 ms per line.
 
 4. **Add real-world lines to training:**

@@ -45,7 +45,9 @@ class SyntheticTextTests(unittest.TestCase):
         self.assertTrue(all(text.strip() for text in texts))
         self.assertGreater(len(set(texts)), 150)
         joined = " ".join(texts).lower()
-        for expected in ("aditya", "i am", "my name is", "dear"):
+        # Frames, not names: the names themselves must stay out of the
+        # benchmarks' vocabulary (tests/test_blocklist.py).
+        for expected in ("i am", "my name is", "dear", "is my username"):
             self.assertIn(expected, joined)
 
     def test_no_long_word_repeats_inside_a_line(self) -> None:
