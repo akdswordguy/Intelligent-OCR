@@ -59,8 +59,10 @@ Everything below is judged on this, plus IAM validation.
    lines holding a printed word or a `%math%` / `%SC%` / `%NA%` marker are
    dropped whole, each line is deskewed by its own tilt and cut from its word
    polygons plus an IAM-like margin, and crops taller than 2.6 word heights are
-   dropped as multi-row mistakes, as are crops under 28 px tall. Result:
-   **train 4,830 lines (463 images), val 538 (52), test 1,701 (172)** under
+   dropped as multi-row mistakes, as are crops under 28 px tall and crops whose
+   ink does not span them (a misplaced polygon leaves a ruled line with a
+   transcript naming words that are not in the picture). Result: **train 4,196
+   lines (463 images), val 498 (52), test 1,423 (172)** under
    `data/derived/gnhk`.
 
    **GNHK has no writer identifiers**, so its split is image-independent, not
@@ -277,9 +279,9 @@ cannot collapse; the rest is real photos and synthetic lines.
 | Component | Lines available | Share | Lines per epoch | Seen per epoch |
 |---|---|---|---|---|
 | IAM train | 9,350 | 40% | 7,200 | 0.77x |
-| GNHK train | 4,830 | 27% | 4,860 | 1.01x |
-| school_notebooks train | 1,447 | 8% | 1,440 | 1.00x |
-| synthetic | unlimited | 25% | 4,500 | new every epoch |
+| GNHK train | 4,196 | 23% | 4,140 | 0.99x |
+| school_notebooks train | 1,438 | 8% | 1,440 | 1.00x |
+| synthetic | unlimited | 29% | 5,220 | new every epoch |
 | **total** | | | **18,000** | |
 
 - **Starts from `stage1_v3_20261121/best_model`** (`--init-checkpoint`), not

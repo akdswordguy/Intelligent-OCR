@@ -130,7 +130,10 @@ WORD_RUN_SHARE = 0.08
 # ordinary English, "process cell retinopathy process" is a generator fault.
 REPEAT_WORD_LENGTH = 4
 
-_DEPARTMENTS = ("ECE", "EEE", "MBBS", "B.Tech", "Class XII", "Biology", "Physics", "Commerce")
+# "Class XII" is left out: the cursive fonts draw the roman numeral as a pair
+# of loops that nobody would transcribe as "XII", so the label would not match
+# the picture.
+_DEPARTMENTS = ("ECE", "EEE", "MBBS", "B.Tech", "Biology", "Physics", "Commerce")
 
 
 # --- Blocklist filter (hard rule 8) -----------------------------------------

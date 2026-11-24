@@ -100,7 +100,7 @@ reported result depends on.
   geitonogamy, xenogamy, aniridia, glaucoma, the stem swordsguy); they are
   replaced and the filter now keeps 2,414 benchmark-specific words out.
 - **v4 data mix is ready but not trained.** `src/data/mixture.py` combines IAM
-  train (9,350), GNHK train (4,830), school_notebooks train (1,447) and
+  train (9,350), GNHK train (4,196), school_notebooks train (1,438) and
   synthetic lines; `--mix`, `--epoch-lines`, `--photo-aug-prob` and
   `--init-checkpoint` in `scripts/train.py`. GNHK came from a mirror
   (`data/derived/gnhk`, image-independent split, training only, never a
