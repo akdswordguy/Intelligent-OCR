@@ -291,8 +291,11 @@ cannot collapse; the rest is real photos and synthetic lines.
 - **Check the data before the run:** `scripts/preview_training_samples.py`
   writes a grid of what each component looks like after the full pipeline.
 
-**Evaluation after the run** (the only numbers that count), each with its
-split, sample count, checkpoint and decoder stated:
+**Evaluation after the run** (the only numbers that count). One command runs
+all three for every checkpoint and prints them side by side:
+`scripts/evaluate_release.py --checkpoint v3=... --checkpoint v4=...`. It calls
+the evaluators below and adds no metric code of its own; each result keeps its
+split, sample count, checkpoint and decoder:
 1. IAM full validation (2,078 lines) — `scripts/evaluate_ocr_checkpoints.py`.
    **Gate: no more than 0.3 CER points worse than v3's 3.10%.**
 2. school_notebooks **val** (451 lines) — same evaluator with
