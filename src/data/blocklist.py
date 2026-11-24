@@ -46,6 +46,9 @@ ALLOWED_CSVS = ("data/processed/train.csv",)
 TOKEN = re.compile(r"[^\W\d_]+(?:['’-][^\W\d_]+)*", re.UNICODE)
 # Shorter tokens are fragments ("a", "of"), never a name or a technical term.
 MIN_BLOCKED_LENGTH = 3
+# Three words are enough to carry a benchmark line's phrasing ("say my name",
+# "conditions for xenogamy") while still letting ordinary English through.
+PHRASE_LENGTH = 3
 
 
 def tokenize(text: str) -> set[str]:
@@ -53,37 +56,57 @@ def tokenize(text: str) -> set[str]:
     return {match.group(0).lower() for match in TOKEN.finditer(html.unescape(text))}
 
 
-def _csv_words(path: Path) -> set[str]:
+def ordered_tokens(text: str) -> list[str]:
+    """The words of one line, in order, lower-cased and without punctuation."""
+    return [match.group(0).lower() for match in TOKEN.finditer(html.unescape(text))]
+
+
+def phrases(text: str, length: int = PHRASE_LENGTH) -> set[tuple[str, ...]]:
+    """Every ``length``-word sequence of one line."""
+    words = ordered_tokens(text)
+    return {tuple(words[index:index + length]) for index in range(len(words) - length + 1)}
+
+
+def _csv_lines(path: Path) -> list[str]:
     if not path.is_file():
-        return set()
-    words: set[str] = set()
+        return []
     with path.open(newline="", encoding="utf-8") as handle:
-        for row in csv.DictReader(handle):
-            words |= tokenize(str(row.get("text") or ""))
-    return words
+        return [str(row.get("text") or "") for row in csv.DictReader(handle)]
 
 
-def _text_words(path: Path) -> set[str]:
-    return tokenize(path.read_text(encoding="utf-8")) if path.is_file() else set()
+def _text_lines(path: Path) -> list[str]:
+    return path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+
+
+@lru_cache(maxsize=4)
+def benchmark_lines(project_root: Path = PROJECT_ROOT) -> tuple[str, ...]:
+    """Every transcript line of every benchmark this project reports on."""
+    lines: list[str] = []
+    for pattern in BENCHMARK_TEXT_GLOBS:
+        for path in sorted(project_root.glob(pattern)):
+            lines.extend(_text_lines(path))
+    for relative in BENCHMARK_CSVS:
+        lines.extend(_csv_lines(project_root / relative))
+    return tuple(lines)
+
+
+@lru_cache(maxsize=4)
+def training_lines(project_root: Path = PROJECT_ROOT) -> tuple[str, ...]:
+    """Transcript lines of the training split, which leak nothing."""
+    lines: list[str] = []
+    for relative in ALLOWED_CSVS:
+        lines.extend(_csv_lines(project_root / relative))
+    return tuple(lines)
 
 
 def benchmark_words(project_root: Path = PROJECT_ROOT) -> set[str]:
     """Every word of every benchmark transcript this project reports on."""
-    words: set[str] = set()
-    for pattern in BENCHMARK_TEXT_GLOBS:
-        for path in sorted(project_root.glob(pattern)):
-            words |= _text_words(path)
-    for relative in BENCHMARK_CSVS:
-        words |= _csv_words(project_root / relative)
-    return words
+    return {word for line in benchmark_lines(project_root) for word in tokenize(line)}
 
 
 def training_words(project_root: Path = PROJECT_ROOT) -> set[str]:
     """Words already available through the training split, which leak nothing."""
-    words: set[str] = set()
-    for relative in ALLOWED_CSVS:
-        words |= _csv_words(project_root / relative)
-    return words
+    return {word for line in training_lines(project_root) for word in tokenize(line)}
 
 
 @lru_cache(maxsize=4)
@@ -91,6 +114,23 @@ def blocked_words(project_root: Path = PROJECT_ROOT) -> frozenset[str]:
     """Benchmark-specific vocabulary: in a benchmark transcript, not in IAM train."""
     blocked = benchmark_words(project_root) - training_words(project_root)
     return frozenset(word for word in blocked if len(word) >= MIN_BLOCKED_LENGTH)
+
+
+@lru_cache(maxsize=4)
+def blocked_phrases(project_root: Path = PROJECT_ROOT) -> frozenset[tuple[str, ...]]:
+    """Benchmark-specific three-word sequences: in a benchmark line, not in IAM train."""
+    benchmark = {phrase for line in benchmark_lines(project_root) for phrase in phrases(line)}
+    allowed = {phrase for line in training_lines(project_root) for phrase in phrases(line)}
+    return frozenset(benchmark - allowed)
+
+
+def contains_blocked_phrase(
+    text: str,
+    blocked: frozenset[tuple[str, ...]] | None = None,
+) -> set[tuple[str, ...]]:
+    """Which benchmark three-word sequences a line of text repeats."""
+    blocked = blocked_phrases() if blocked is None else blocked
+    return phrases(text) & blocked
 
 
 def is_blocked(word: str, blocked: frozenset[str] | None = None) -> bool:

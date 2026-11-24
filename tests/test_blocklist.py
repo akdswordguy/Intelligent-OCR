@@ -13,11 +13,14 @@ import random
 import unittest
 
 from src.data.blocklist import (
-    benchmark_words, blocked_substrings, blocked_words, contains_blocked, tokenize, training_words,
+    benchmark_lines, benchmark_words, blocked_phrases, blocked_substrings, blocked_words, contains_blocked,
+    contains_blocked_phrase, phrases, tokenize, training_words,
 )
 
 # Words the benchmarks use that IAM train does not: the generator leaked these.
 KNOWN_LEAKS = ("aditya", "kiran", "microsporangium", "geitonogamy", "xenogamy", "aniridia", "glaucoma")
+# Lines of the user's own pages that the generator reproduced or imitated.
+KNOWN_PHRASE_LEAKS = ("Say my name", "I am aditya kiran of CSE", "Conditions for Xenogamy :-")
 
 
 class BlocklistSourceTests(unittest.TestCase):
@@ -40,6 +43,25 @@ class BlocklistSourceTests(unittest.TestCase):
         self.assertTrue(blocked_substrings("swordsguy"), "a stem hiding inside a blocked handle")
         self.assertTrue(blocked_substrings("xenogamy21"), "a handle built from a blocked word")
         self.assertFalse(blocked_substrings("mossfox"))
+
+
+class PhraseBlocklistTests(unittest.TestCase):
+    def test_phrases_are_three_words_without_case_or_punctuation(self) -> None:
+        self.assertEqual(phrases("Say my name!"), {("say", "my", "name")})
+        self.assertEqual(
+            phrases("Conditions for Xenogamy :-"),
+            {("conditions", "for", "xenogamy")},
+        )
+        self.assertEqual(phrases("two words"), set())
+
+    def test_benchmark_phrases_are_blocked_and_iam_train_phrases_are_not(self) -> None:
+        blocked = blocked_phrases()
+        self.assertTrue(blocked, "the phrase blocklist is empty: the transcripts were not found")
+        for line in KNOWN_PHRASE_LEAKS:
+            self.assertTrue(contains_blocked_phrase(line, blocked), f"{line!r} must be blocked")
+        # Every blocked sequence really comes from a benchmark line.
+        benchmark = {phrase for line in benchmark_lines() for phrase in phrases(line)}
+        self.assertTrue(blocked <= benchmark)
 
 
 @unittest.skipUnless(blocked_words(), "benchmark transcripts are not available")
@@ -91,6 +113,28 @@ class SyntheticVocabularyTests(unittest.TestCase):
         for seed in range(500):
             handle = self.synthetic._username(random.Random(seed))
             self.assertFalse(blocked_substrings(handle), f"handle {handle!r} hides a benchmark word")
+
+    def test_generated_lines_repeat_no_benchmark_phrase(self) -> None:
+        rng = random.Random(97)
+        blocked = blocked_phrases()
+        offenders: dict[str, set[tuple[str, ...]]] = {}
+        for _ in range(2000):
+            text = self.synthetic.random_text(rng)
+            found = contains_blocked_phrase(text, blocked)
+            if found:
+                offenders[text] = found
+        self.assertEqual(offenders, {}, "synthetic lines repeated a benchmark three-word sequence")
+
+    def test_no_frame_repeats_a_benchmark_phrase(self) -> None:
+        blocked = blocked_phrases()
+        for frame in self.synthetic.SENTENCE_FRAMES:
+            for literal in self.synthetic.SLOT.split(frame):
+                self.assertFalse(phrases(literal) & blocked, f"frame {frame!r} repeats a benchmark phrase")
+
+    def test_the_frames_copied_from_the_user_pages_are_gone(self) -> None:
+        for frame in ("Say my name", "I am {name} of {dept}", "Conditions for {tech} :-"):
+            self.assertNotIn(frame, self.synthetic.SENTENCE_FRAMES)
+            self.assertNotIn(frame, self.synthetic._SENTENCE_FRAMES)
 
     def test_the_old_leaks_are_gone_from_every_pool(self) -> None:
         everything = " ".join([

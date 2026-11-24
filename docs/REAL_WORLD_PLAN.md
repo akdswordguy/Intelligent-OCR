@@ -229,6 +229,18 @@ In order of expected value per effort:
    microsporangium, geitonogamy, xenogamy, aniridia, glaucoma and the stem
    "swordsguy" out of `akdswordsguy` - so those entries were replaced with fresh
    ones of the same kind, and `tests/test_blocklist.py` fails if any come back.
+
+   **Phrases leak too** (fixed 2026-11-24). The generator wrote "Say my name",
+   a whole line of the `name` page, because the sentence frames themselves had
+   been written by reading those pages. The blocklist therefore also holds
+   every **three-word sequence** of the benchmark lines, case- and
+   punctuation-insensitive, minus the sequences IAM train contains: 20,029 of
+   them. A synthetic line carrying one is thrown away and redrawn, frames are
+   filtered the same way run by run between their slots, and the three frames
+   copied from the user's pages - "Say my name", "I am ___ of ___" (from "I am
+   aditya kiran of CSE") and "Conditions for ___ :-" (from bio2) - were
+   removed. Two more frames dropped out automatically because "not the same" is
+   a benchmark sequence, leaving 27.
    Deterministic: index + seed always give the same line. About 29 ms per line.
 
 4. **Add real-world lines to training:**

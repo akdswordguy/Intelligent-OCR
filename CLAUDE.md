@@ -47,14 +47,17 @@ Target: CER < 10% and WER < 10% on full validation, then one final test run.
 6. Don't download models or datasets without saying what is downloaded and how large it is.
 7. Report metrics from files actually produced (summary.json), never from
    memory. Always state the split, sample count, checkpoint and decoder.
-8. **No benchmark text in training data.** Synthetic lines, lexicons and LMs
-   must not contain vocabulary that belongs to a benchmark transcript:
-   `data/user_samples/ground_truth/*.txt`, school_notebooks val/test, IAM
-   validation/test. `src/data/blocklist.py` builds that list automatically
-   (benchmark words minus IAM train words, since a word already in IAM train
-   leaks nothing), `src/data/synthetic.py` filters every pool, frame, username
-   and generated line through it, and `tests/test_blocklist.py` fails on any
-   overlap. Any new generator must go through the same filter.
+8. **No benchmark text in training data, word or phrase.** Synthetic lines,
+   lexicons and LMs must not contain vocabulary **or phrasing** that belongs to
+   a benchmark transcript: `data/user_samples/ground_truth/*.txt`,
+   school_notebooks val/test, IAM validation/test. `src/data/blocklist.py`
+   builds both lists automatically - benchmark words, and every benchmark
+   three-word sequence, each minus what IAM train already contains, since that
+   leaks nothing. `src/data/synthetic.py` filters every pool, frame, username
+   and generated line through them, and sentence frames may not be copied from
+   a benchmark page ("Say my name", "I am ___ of ___" and "Conditions for ___ :-"
+   were, and are gone). `tests/test_blocklist.py` fails on any overlap. Any new
+   generator must go through the same filter.
 
 ## Conventions
 - Metrics: `src/metrics.py` (case-insensitive, whitespace collapsed). Also
@@ -95,10 +98,12 @@ reported result depends on.
 - **Real photos are the open problem:** end-to-end CER about 0.40 on the user's
   pages. Two fixes landed 2026-11-22: the app trims hand-drawn line boxes to the
   writing (`trim_box_to_ink`), and training gained crop-margin augmentation.
-- **Synthetic vocabulary is blocklist-filtered** (hard rule 8). The first
-  version leaked the benchmarks' own words (Aditya, Kiran, microsporangium,
-  geitonogamy, xenogamy, aniridia, glaucoma, the stem swordsguy); they are
-  replaced and the filter now keeps 2,414 benchmark-specific words out.
+- **Synthetic vocabulary and phrasing are blocklist-filtered** (hard rule 8).
+  The first version leaked the benchmarks' own words (Aditya, Kiran,
+  microsporangium, geitonogamy, xenogamy, aniridia, glaucoma, the stem
+  swordsguy) and their phrasing ("Say my name" is a whole line of the `name`
+  page). The filter now keeps 2,414 benchmark-specific words and 20,029
+  three-word sequences out of training data.
 - **v4 data mix is ready but not trained.** `src/data/mixture.py` combines IAM
   train (9,350), GNHK train (4,196), school_notebooks train (1,438) and
   synthetic lines; `--mix`, `--epoch-lines`, `--photo-aug-prob` and

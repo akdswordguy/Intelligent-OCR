@@ -25,7 +25,9 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from src.data.blocklist import blocked_substrings, blocked_words, contains_blocked, tokenize
+from src.data.blocklist import (
+    blocked_phrases, blocked_substrings, blocked_words, contains_blocked, contains_blocked_phrase, phrases, tokenize,
+)
 
 FONTS_DIR = Path(__file__).resolve().parents[2] / "data" / "external" / "fonts"
 
@@ -90,8 +92,12 @@ _CONTENT_WORDS = (
 _SENTENCE_FRAMES = (
     # Everyday sentences a real page carries, with the words IAM never shows:
     # personal names, usernames and technical vocabulary.
+    #
+    # Nothing here may be copied from a benchmark page. "Say my name",
+    # "I am {name} of {dept}" and "Conditions for {tech} :-" were, from the
+    # user's `name` and `bio2` pages, and have been removed; the phrase filter
+    # below keeps that kind of thing out from now on.
     "I am {name}",
-    "I am {name} of {dept}",
     "my name is {name}",
     "My name is {name} and my username is {user}",
     "Hi {name}, my handle is {user}.",
@@ -109,7 +115,6 @@ _SENTENCE_FRAMES = (
     "The teacher asked {name} to explain {tech}.",
     "Ask {name} for the {word} notes from Friday.",
     "{tech} is explained on page {number}",
-    "Conditions for {tech} :-",
     "Chapter {number}: {tech} and the {word}",
     "The {tech} of a {word} is called {word2}.",
     "{tech} and {tech2} are not the same thing",
@@ -121,7 +126,6 @@ _SENTENCE_FRAMES = (
     "Write a short note on {tech} before page {number}.",
     "This {word} shows {tech} clearly.",
     "My {word} is due on Monday, {name}.",
-    "Say my name",
 )
 # A line of unrelated words, kept rare: real pages are sentences, and a model
 # fed word salad learns a language model that does not match them.
@@ -155,8 +159,22 @@ def _permitted_handles(stems: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def _permitted_frames(frames: tuple[str, ...]) -> tuple[str, ...]:
-    blocked = blocked_words()
-    return tuple(frame for frame in frames if not (tokenize(SLOT.sub(" ", frame)) & blocked))
+    """Drop a frame that uses a benchmark word, or repeats a benchmark phrase.
+
+    Slots break a phrase, so each literal run between them is checked on its
+    own: that is what catches a frame lifted whole from a page, such as
+    "Say my name".
+    """
+    words, sequences = blocked_words(), blocked_phrases()
+    kept = []
+    for frame in frames:
+        literals = SLOT.split(frame)
+        if tokenize(" ".join(literals)) & words:
+            continue
+        if any(phrases(literal) & sequences for literal in literals):
+            continue
+        kept.append(frame)
+    return tuple(kept)
 
 
 INDIAN_GIVEN_NAMES = _permitted(_INDIAN_GIVEN_NAMES)
@@ -243,12 +261,13 @@ def random_text(rng: random.Random) -> str:
     line like "process cell retinopathy process" is a generator fault rather
     than anything a page would show.
     """
-    text = _draft(rng)
-    for _ in range(8):
-        if not has_repeated_word(text) and not contains_blocked(text):
-            break
+    for _ in range(16):
         text = _draft(rng)
-    return text
+        if not has_repeated_word(text) and not contains_blocked(text) and not contains_blocked_phrase(text):
+            return text
+    # Nothing acceptable came out: fall back to a line too short to hold a
+    # three-word sequence at all, from pools the blocklist has already cleaned.
+    return f"{rng.choice(TECHNICAL_WORDS)} {rng.choice(CONTENT_WORDS)}"
 
 
 # --- Rendering ---------------------------------------------------------------
