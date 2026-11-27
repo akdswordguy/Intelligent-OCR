@@ -80,6 +80,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--val-extra-csv", type=Path, default=None, help="A second validation CSV (e.g. school_notebooks val) reported every epoch and used for selection.")
     parser.add_argument("--val-extra-root", type=Path, default=None, help="Root its relative image paths resolve against (default: the CSV's dataset directory).")
     parser.add_argument("--val-extra-subset", type=int, default=200, help="Fixed random lines used from --val-extra-csv.")
+    parser.add_argument("--val-cer-limit", type=float, default=None,
+                        help="Hard constraint on the main (IAM) validation CER: an epoch above it can never become best_model, "
+                             "however good its mixture score. v4 traded 1.3 IAM CER points for real-world accuracy; this is the "
+                             "lever that stops that. Until an epoch satisfies it, best_model is the best unconstrained epoch so far "
+                             "and its recipe records meets_val_cer_limit=false.")
     parser.add_argument("--precision", choices=("auto", "bf16", "fp16", "fp32"), default="auto", help="auto = bf16 if supported, else fp16 (CUDA), else fp32.")
     parser.add_argument("--no-gradient-checkpointing", dest="gradient_checkpointing", action="store_false")
     parser.add_argument("--val-decoder", choices=tuple(DECODERS), default=TRAINING_VALIDATION_DECODER)
@@ -105,6 +110,8 @@ def check_args(args: argparse.Namespace) -> None:
         raise ValueError("warmup ratio and label smoothing must be in [0, 1); augment-prob in [0, 1].")
     if args.margin_prob is not None and not 0 <= args.margin_prob <= 1:
         raise ValueError("margin-prob must be in [0, 1].")
+    if args.val_cer_limit is not None and not 0 < args.val_cer_limit < 1:
+        raise ValueError("val-cer-limit is a rate in (0, 1), e.g. 0.034 for 3.4%.")
 
 
 def pick_dtype(precision: str, device: torch.device) -> torch.dtype | None:
@@ -224,6 +231,31 @@ def validate(
     rows = [{"line_id": i, "reference": r, "prediction": p} for i, r, p in zip(line_ids, references, predictions)]
     model.train()
     return metrics, rows
+
+
+def selection_decision(
+    selection_cer: float,
+    meets_limit: bool,
+    best_cer: float,
+    best_meets_limit: bool,
+    min_delta: float,
+) -> tuple[bool, bool]:
+    """Should this epoch become best_model, and does it reset early stopping?
+
+    Without ``--val-cer-limit`` both flags are always True (``meets_limit`` is
+    True everywhere) and this is the plain "lowest selection CER wins" rule.
+
+    With the limit there are three cases:
+    - the first epoch to meet it always wins, however high its selection CER:
+      a checkpoint that breaks IAM is not a candidate at all;
+    - once one has met it, an epoch that does not can never win;
+    - epochs on the same side of the limit are compared on selection CER.
+    """
+    if meets_limit and not best_meets_limit:
+        return True, True
+    if meets_limit != best_meets_limit:
+        return False, False
+    return selection_cer < best_cer, selection_cer < best_cer - min_delta
 
 
 def save_model(directory: Path, model: VisionEncoderDecoderModel, processor: TrOCRProcessor, recipe: dict[str, object]) -> None:
@@ -354,6 +386,8 @@ def main(argv: list[str] | None = None) -> None:
         "validation_decoder": args.val_decoder,
     }
     start_epoch, global_step, best_cer, stale_epochs = 1, 0, float("inf"), 0
+    # True once an epoch has met --val-cer-limit; from then on only such epochs compete.
+    best_meets_limit = args.val_cer_limit is None
     if args.resume:
         state = torch.load(latest_dir / STATE_FILE, map_location="cpu", weights_only=False)
         optimizer.load_state_dict(state["optimizer"])
@@ -361,6 +395,7 @@ def main(argv: list[str] | None = None) -> None:
         scaler.load_state_dict(state["scaler"])
         start_epoch, global_step = state["epoch"] + 1, state["global_step"]
         best_cer, stale_epochs = state["best_validation_cer"], state["epochs_without_improvement"]
+        best_meets_limit = state.get("best_meets_val_cer_limit", args.val_cer_limit is None)
         random.setstate(state["python_rng"])
         np.random.set_state(state["numpy_rng"])
         torch.set_rng_state(state["torch_rng"])
@@ -437,17 +472,27 @@ def main(argv: list[str] | None = None) -> None:
         )
         if device.type == "cuda":
             move_optimizer_state(optimizer, device)
-        improved = metrics["selection_cer"] < best_cer - args.min_delta
-        if metrics["selection_cer"] < best_cer:
-            best_cer = metrics["selection_cer"]
+        # An epoch that breaks the IAM constraint is never selected, whatever its
+        # mixture score; the first epoch that keeps it always beats one that did not.
+        meets_limit = args.val_cer_limit is None or metrics["validation_cer"] <= args.val_cer_limit
+        metrics["meets_val_cer_limit"] = meets_limit
+        accepted, improved = selection_decision(
+            metrics["selection_cer"], meets_limit, best_cer, best_meets_limit, args.min_delta)
+        if accepted:
+            best_cer, best_meets_limit = metrics["selection_cer"], meets_limit
             save_model(best_dir, model, processor, {**recipe, "epoch": epoch, **metrics})
-            print("Best model updated.")
+            print("Best model updated." if meets_limit
+                  else f"Best model updated (IAM val CER {metrics['validation_cer']:.4f} is still above "
+                       f"the {args.val_cer_limit:.4f} limit; it will be replaced by the first epoch that meets it).")
+        elif not meets_limit:
+            print(f"Not selectable: IAM val CER {metrics['validation_cer']:.4f} is above the {args.val_cer_limit:.4f} limit.")
         stale_epochs = 0 if improved else stale_epochs + 1
         save_model(latest_dir, model, processor, {**recipe, "epoch": epoch, **metrics})
         torch.save({
             "epoch": epoch, "global_step": global_step, "total_steps": total_steps,
             "optimizer": optimizer.state_dict(), "scheduler": scheduler.state_dict(), "scaler": scaler.state_dict(),
-            "best_validation_cer": best_cer, "epochs_without_improvement": stale_epochs,
+            "best_validation_cer": best_cer, "best_meets_val_cer_limit": best_meets_limit,
+            "epochs_without_improvement": stale_epochs,
             "python_rng": random.getstate(), "numpy_rng": np.random.get_state(), "torch_rng": torch.get_rng_state(),
             "loader_rng": generator.get_state(), "augment_rng": augment.rng.getstate() if augment is not None else None,
         }, latest_dir / STATE_FILE)
@@ -475,6 +520,9 @@ def main(argv: list[str] | None = None) -> None:
         if stale_epochs >= args.patience:
             print(f"Early stopping after {args.patience} epoch(s) without a validation CER improvement.")
             break
+    if args.val_cer_limit is not None and not best_meets_limit:
+        print(f"WARNING: no epoch kept the main validation CER at or below {args.val_cer_limit:.4f}. "
+              f"best_model is the best epoch regardless; the mixture or the learning rate has to change.")
     print(f"Done. Best selection CER {best_cer:.4f}. Evaluate {best_dir} on full validation with scripts/evaluate_ocr_checkpoints.py.")
 
 

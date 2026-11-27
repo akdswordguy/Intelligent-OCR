@@ -319,6 +319,92 @@ split, sample count, checkpoint and decoder:
    `scripts/evaluate_realworld.py`, end to end and on ground-truth crops.
 GNHK is never reported: its split is not writer-independent.
 
+### The bio2 regression (investigated 2026-11-27): the model reads marks the transcript leaves out
+
+v4 lost 12.7 CER points and 10 WER points on `bio2`, the densest ruled page
+(e2e CER 0.3647 -> 0.4912). It is almost entirely one thing: **v4 transcribes
+the hand-drawn `▷` bullets in the left margin, and `bio2.txt` does not contain
+them.** Eight of its thirteen lines come back with a leading marker
+(`> Species same but different plant.`, `1.1 Plant Bisecual 99. Malze`,
+`3. It is functionally xerogamy but genetically`); v3 produced none.
+
+Strip the leading markers from v4's output and the page's recognition WER goes
+**0.82 -> 0.66, better than v3's 0.70**, and CER 0.5122 -> 0.4512. So:
+- the **WER regression is not a regression at all**: it is v4 reading page
+  furniture that the ground truth omits. The overlay
+  (`outputs/evaluation/release_20261125/v4/real_pages/pages/bio2_det.png`)
+  shows the bullets inside the detected boxes.
+- a **smaller genuine regression remains in CER** (0.4512 vs v3's 0.3780), from
+  two lines that come back in capitals (`> POLITICAL HEQUISHED` for
+  `Pollinator required`) and one that starts `. Significantly` where v3 read
+  `stigma` correctly.
+
+**Where the markers and the capitals come from: GNHK.** Counting the training
+sources, GNHK train has a leading list marker on 6.6% of its lines and is
+entirely upper case on 4.6% of them; IAM train is at 0.2% / 0.1% and
+school_notebooks train at 0.3% / 0.3%, and the synthetic generator produces
+neither. At a 23% mixture share GNHK is the only place v4 could have learnt to
+emit `>`, `1.1` and `SHOUTING`.
+
+It is not a training bug and nothing in `data/` should change for it (hard rule
+2). Two things follow:
+1. **`bio2.txt` under-transcribes its page.** Deciding whether the benchmark
+   should contain the bullets is the user's call; until then `bio2` punishes a
+   model for being more faithful, and its number should be read with that in
+   mind.
+2. The app's review step is where page furniture belongs — flag a leading
+   marker rather than train it away.
+
+**Photo augmentation is not the cause.** Measured directly
+(`tests/diagnose_photo_augmentation.py`, 300 IAM validation lines through
+`stage1_v3_20261121`, which never saw a photo-augmented crop):
+
+| --photo-aug-prob | transforms per crop | CER | WER |
+|---|---|---|---|
+| 0 | 0.0 | 3.16% | 8.29% |
+| 0.35 | 2.8 | 3.72% | 9.27% |
+| 0.5 | 4.0 | 3.82% | 9.44% |
+
+At p=0.5 a crop collects about four stacked transforms, and a model that never
+trained on them still reads it at 3.82% CER: the picture still supports its
+transcript, so the supervision is not noise. Dropping to 0.35 is worth about
+0.1 CER points of that gap - not a fix for `bio2`, but a cheap concession to
+v5's binding constraint, which is IAM.
+(`outputs/evaluation/photo_aug_sensitivity_20261127.json`.)
+
+### The v5 run (prepared 2026-11-27, not yet trained)
+
+v4's lesson is that the mixture at peak LR 1e-5 buys real-world accuracy with
+IAM accuracy, and that nothing stops it: the selection metric averages IAM and
+school CER, so an epoch 1.3 CER points worse on IAM can still win. v5 changes
+three things and nothing else.
+
+| Component | Lines available | v4 share | v5 share | Lines per epoch | Seen per epoch |
+|---|---|---|---|---|---|
+| IAM train | 9,350 | 40% | **55%** | 9,350 | 1.00x |
+| GNHK train | 4,196 | 23% | **20%** | 3,400 | 0.81x |
+| school_notebooks train | 1,438 | 8% | **10%** | 1,700 | 1.18x |
+| synthetic | unlimited | 29% | **15%** | 2,550 | new every epoch |
+| **total** | | | | **17,000** | |
+
+1. **IAM is the majority again** (55%), and `--epoch-lines 17000` makes that
+   exactly one pass over IAM train per epoch.
+2. **Peak LR 5e-6**, half of v4's, over 8 epochs, again from
+   `stage1_v3_20261121/best_model`: v3 is already at the target, so v5 should
+   move it as little as the new domain allows.
+3. **A hard IAM constraint on selection** (`--val-cer-limit 0.034`): an epoch
+   whose IAM validation CER (500 lines) exceeds 3.4% can never become
+   `best_model`, whatever its mixture score. Every v4 epoch was between 4.24%
+   and 4.47%, so under this rule v4 would have had no eligible epoch at all -
+   which is the point. Until some epoch meets it, `best_model` is the best
+   epoch regardless and its recipe says `meets_val_cer_limit: false`; the run
+   ends with a warning if none ever does.
+4. `--photo-aug-prob 0.35` (above).
+
+**Gate:** IAM validation CER <= 3.4% and WER < 10%, school_notebooks val WER
+below v4's 19.64%. If no epoch meets the IAM constraint, the mixture - not the
+selection rule - is what has to change next.
+
 ## 5. Step R3: real-world page features
 
 **How tightly a line is boxed is itself a real-world problem** (measured
