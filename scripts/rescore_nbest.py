@@ -8,15 +8,23 @@ the line's LM tokens; word count is the number of LM tokens (words and
 punctuation marks, see ``src.lm.ngram.tokenize``). With two LMs, the LM score
 is their token-level mixture and the first LM's weight is tuned too.
 
-Validation writers are split in two halves (seeded). Weights are tuned on one
-half (lowest WER, then CER) and reported on the other, then the halves swap,
-so every line is rescored with weights it was not tuned on ("cross-fitted").
-Also reported: lines with no 6-word overlap with the IAM train transcripts
-(IAM writers copied the same LOB passages, so an LM that saw train text can
-partly recall validation lines), a "no LM" control (beta only), and the
-oracle (best hypothesis in the list).
+The lines are split into two halves by writer (or by page, ``--group-column``),
+seeded. Weights are tuned on one half (lowest WER, then CER) and reported on
+the other, then the halves swap, so every line is rescored with weights it was
+not tuned on ("cross-fitted"). Also reported: a "no LM" control (beta only),
+the oracle (best hypothesis in the list), and the weights tuned on *all* lines,
+which are the ones to carry over to another dataset (``tuned_on_all``).
+
+With ``--overlap-csv`` (default: the IAM train transcripts; ``none`` switches it
+off) it also reports the lines sharing no 6-word sequence with that text. IAM
+writers copied the same LOB passages, so an LM built from IAM train can partly
+recall IAM validation lines, and the subset without overlap is the honest
+estimate. Pass ``none`` for any dataset that is not IAM.
 
     .\\.venv\\Scripts\\python.exe scripts\\rescore_nbest.py --nbest <eval dir>\\candidate__autocontrast_grayscale__beam8_suppress.nbest.jsonl --lm outputs\\lm\\wikitext103_3gram_20261027 outputs\\lm\\iam_train_3gram_20261027 --output-dir outputs\\evaluation\\rescore_<name>_<date>
+
+    # school_notebooks val: folds by page, and no IAM-overlap report
+    ... --dataset-csv data\\derived\\school_notebooks_en\\lines\\val.csv --group-column form_id --overlap-csv none
 """
 
 from __future__ import annotations
@@ -36,6 +44,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.lm.ngram import NGramLM, tokenize  # noqa: E402
+from src.lm.rescore import dedupe  # noqa: E402
 from src.metrics import compute_cer_wer, normalize_text  # noqa: E402
 
 VALIDATION = PROJECT_ROOT / "data" / "processed" / "validation.csv"
@@ -46,6 +55,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--nbest", type=Path, required=True)
     parser.add_argument("--lm", type=Path, nargs="+", required=True, help="One or two LM directories (two: also tune their mixture).")
+    parser.add_argument("--dataset-csv", type=Path, default=VALIDATION, help="CSV the n-best lines come from, read only for each line's fold group (default: IAM validation).")
+    parser.add_argument("--split-name", type=str, default="validation", help="Split name recorded in the summary.")
+    parser.add_argument("--group-column", type=str, default="writer_id", help="Column that defines the two folds, so tuning never sees a line's own writer or page (school_notebooks val has 3 writers but 16 pages: use form_id).")
+    parser.add_argument("--overlap-csv", type=str, default=str(IAM_TRAIN), help="Transcripts for the 6-word-overlap-free subset; 'none' switches that report off (use it for every non-IAM dataset).")
     parser.add_argument("--baseline-csv", type=Path, default=None, help="Evaluator CSV of the current default decoder, for reference on the same lines.")
     parser.add_argument("--lambdas", type=float, nargs=3, default=(0.0, 1.5, 0.05), metavar=("START", "STOP", "STEP"))
     parser.add_argument("--betas", type=float, nargs=3, default=(-2.0, 4.0, 0.1), metavar=("START", "STOP", "STEP"))
@@ -65,13 +78,8 @@ def load_nbest(path: Path) -> list[dict]:
     with path.open(encoding="utf-8") as handle:
         for raw in handle:
             row = json.loads(raw)
-            best: dict[str, dict] = {}
-            for hypothesis in row["nbest"]:
-                kept = best.get(hypothesis["text"])
-                if kept is None or hypothesis["log_prob"] > kept["log_prob"]:
-                    best[hypothesis["text"]] = hypothesis
-            lines.append({"line_id": row["line_id"], "reference": row["reference"], "hypotheses": list(best.values()),
-                          "top1": row["nbest"][0]["text"]})
+            lines.append({"line_id": row["line_id"], "reference": row["reference"],
+                          "hypotheses": dedupe(row["nbest"]), "top1": row["nbest"][0]["text"]})
     return lines
 
 
@@ -84,13 +92,13 @@ def edit_errors(reference: str, hypothesis: str) -> tuple[int, int]:
             words.substitutions + words.deletions + words.insertions)
 
 
-def train_overlap_free(lines: list[dict], n: int = 6) -> np.ndarray:
-    """True for validation lines sharing no n-word sequence with any IAM train transcript line."""
+def train_overlap_free(lines: list[dict], overlap_csv: Path, n: int = 6) -> np.ndarray:
+    """True for lines sharing no n-word sequence with any transcript in ``overlap_csv``."""
     def ngrams(text: str) -> set[tuple[str, ...]]:
         words = normalize_text(text).split()
         return {tuple(words[i:i + n]) for i in range(len(words) - n + 1)}
 
-    with IAM_TRAIN.open(newline="", encoding="utf-8") as handle:
+    with overlap_csv.open(newline="", encoding="utf-8") as handle:
         seen = set().union(*(ngrams(row["text"]) for row in csv.DictReader(handle)))
     return np.array([not (ngrams(line["reference"]) & seen) for line in lines])
 
@@ -175,22 +183,31 @@ def line_changes(m: Matrices, rows: np.ndarray, before: np.ndarray, after: np.nd
             "better_wer": int((delta_w < 0).sum()), "worse_wer": int((delta_w > 0).sum())}
 
 
-def main() -> None:
-    args = parse_args()
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
     if len(args.lm) > 2:
         raise ValueError("Give one or two LMs.")
     output_dir = args.output_dir.resolve()
     if output_dir.exists():
         raise FileExistsError(f"Refusing to overwrite: {output_dir}")
     lines = load_nbest(args.nbest)
-    with VALIDATION.open(newline="", encoding="utf-8") as handle:
-        writer_of = {row["line_id"]: row["writer_id"] for row in csv.DictReader(handle)}
+    with args.dataset_csv.open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        if args.group_column not in (reader.fieldnames or []):
+            raise ValueError(f"{args.dataset_csv} has no column {args.group_column!r}; it has {reader.fieldnames}.")
+        dataset_rows = list(reader)
+    writer_of = {row["line_id"]: row[args.group_column] for row in dataset_rows}
+    missing = [line["line_id"] for line in lines if line["line_id"] not in writer_of]
+    if missing:
+        raise ValueError(f"{len(missing)} n-best line(s) are not in {args.dataset_csv} (first: {missing[0]}).")
     writers = sorted({writer_of[line["line_id"]] for line in lines})
     random.Random(args.seed).shuffle(writers)
     half_a = set(writers[: len(writers) // 2])
     in_a = np.array([writer_of[line["line_id"]] in half_a for line in lines])
     folds = {"A": np.flatnonzero(in_a), "B": np.flatnonzero(~in_a)}
-    clean = train_overlap_free(lines)
+    overlap_csv = None if args.overlap_csv.lower() == "none" else Path(args.overlap_csv)
+    clean = (train_overlap_free(lines, overlap_csv) if overlap_csv is not None
+             else np.ones(len(lines), dtype=bool))
 
     lms = [NGramLM(path) for path in args.lm]
     names = [path.name for path in args.lm]
@@ -230,13 +247,16 @@ def main() -> None:
         **({"beam4_suppress (app default)": baseline} if baseline is not None else {}),
     }
     summary: dict[str, object] = {
-        "split": "validation", "lines": len(lines), "is_full_split": len(lines) == len(writer_of),
+        "split": args.split_name, "lines": len(lines), "is_full_split": len(lines) == len(writer_of),
+        "dataset_csv": str(args.dataset_csv.resolve()), "group_column": args.group_column,
+        "overlap_csv": str(overlap_csv.resolve()) if overlap_csv is not None else None,
         "nbest": str(args.nbest.resolve()), "lms": {name: lm.meta for name, lm in zip(names, lms)},
         "score": "ocr_log_prob + lambda * lm_log_prob + beta * lm_tokens",
         "folds": {fold: {"lines": int(len(rows)), "writers": len({writer_of[lines[i]['line_id']] for i in rows})} for fold, rows in folds.items()},
-        "train_overlap_free_lines": int(clean.sum()),
+        "train_overlap_free_lines": int(clean.sum()) if overlap_csv is not None else None,
         "grid": {"lambdas": [float(lambdas[0]), float(lambdas[-1]), len(lambdas)], "betas": [float(betas[0]), float(betas[-1]), len(betas)]},
-        "references": {name: {"all": subset_metrics(preds, everything), "train_overlap_free": subset_metrics(preds, clean_rows)}
+        "references": {name: {"all": subset_metrics(preds, everything),
+                              **({"train_overlap_free": subset_metrics(preds, clean_rows)} if overlap_csv is not None else {})}
                        for name, preds in reference_rows.items()},
         "variants": {},
     }
@@ -257,11 +277,19 @@ def main() -> None:
                 "report_after": subset_metrics(text(picks), report_rows),
                 "report_changes": line_changes(m, report_rows, top1[report_rows], picks[report_rows]),
             }
+        all_params = tune(m, lm_by_mix, lambdas if variant != "no_lm" else np.array([0.0]), betas, everything)
+        all_picks = choose(m, lm_by_mix[all_params["mix"]], all_params["lambda"], all_params["beta"], everything)
+        result["tuned_on_all"] = {
+            "params": all_params,
+            "rates": dict(zip(("cer", "wer"), rates(m, everything, all_picks))),
+            "note": "tuned and measured on the same lines: optimistic here, but these are the weights to reuse elsewhere",
+        }
         result["cross_fitted"] = {
             "all": subset_metrics(text(picks), everything),
-            "train_overlap_free": subset_metrics(text(picks), clean_rows),
+            **({"train_overlap_free": subset_metrics(text(picks), clean_rows)} if overlap_csv is not None else {}),
             "changes_vs_before": line_changes(m, everything, top1, picks),
-            "changes_vs_before_overlap_free": line_changes(m, clean_rows, top1[clean_rows], picks[clean_rows]),
+            **({"changes_vs_before_overlap_free": line_changes(m, clean_rows, top1[clean_rows], picks[clean_rows])}
+               if overlap_csv is not None else {}),
         }
         summary["variants"][variant] = result
         per_line[variant] = picks

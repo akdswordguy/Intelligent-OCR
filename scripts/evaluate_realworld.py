@@ -34,6 +34,14 @@ A page whose crop count differs from its ground-truth line count is an error,
 because the two could not then be paired. ``scripts/prepare_school_notebooks.py``
 writes this layout.
 
+With ``--nbest N`` the N best beams per detected line are saved
+(``pages/<name>_nbest.jsonl``). Adding ``--rescore-lm`` picks one of them with
+a word language model instead of the beam's own top-1
+(``src/lm/rescore.py``: ocr_log_prob + lambda * lm_log_prob + beta * tokens)
+and every metric is reported twice, raw and rescored. Tune the weights on a
+line benchmark first (``scripts/rescore_nbest.py``) and pass the tuned values
+here: there are far too few real-page lines to tune on.
+
 Outputs:
   summary.json              aggregate + per-page results
   per_page.csv              per-page CER/WER table
@@ -60,6 +68,7 @@ from src.config import APP_CHECKPOINT, APP_DEFAULT_DECODER, DECODERS  # noqa: E4
 from src.application.mvp_pipeline import preprocess_page  # noqa: E402
 from src.inference.line_detection import detect_text_lines, pad_to_line_aspect  # noqa: E402
 from src.inference.trocr_inference import TrOCRInference  # noqa: E402
+from src.lm.rescore import RescoreWeights, load_lms, rescore_lines  # noqa: E402
 from src.metrics import compute_cer_wer, normalize_text  # noqa: E402
 
 
@@ -199,6 +208,61 @@ def draw_detection_overlay(
 # Single-page evaluation
 # ---------------------------------------------------------------------------
 
+def line_metrics(gt_lines: list[str], det_texts: list[str]) -> dict:
+    """Alignment plus the recognition and end-to-end metrics for one set of detected lines."""
+    alignment = align_lines(gt_lines, det_texts)
+    matched_gt = [g for a, g, _ in alignment if a == "match"]
+    matched_det = [d for a, _, d in alignment if a == "match"]
+    recog_cer, recog_wer = compute_cer_wer(matched_gt, matched_det) if matched_gt else (0.0, 0.0)
+    e2e_cer, e2e_wer = compute_cer_wer([" ".join(gt_lines)], [" ".join(det_texts)])
+    return {
+        "alignment": alignment,
+        "matched_lines": len(matched_gt),
+        "missed_lines": sum(1 for a, _, _ in alignment if a == "miss"),
+        "extra_lines": sum(1 for a, _, _ in alignment if a == "extra"),
+        "recog_cer": round(recog_cer, 4), "recog_wer": round(recog_wer, 4),
+        "e2e_cer": round(e2e_cer, 4), "e2e_wer": round(e2e_wer, 4),
+    }
+
+
+def _word_errors(reference: str, hypothesis: str) -> int:
+    """Word errors between two lines under the shared metric normalization."""
+    return _char_edit_distance(normalize_text(reference).split(), normalize_text(hypothesis).split())
+
+
+def rescoring_changes(alignment: list[tuple[str, str, str]], raw: list[str], rescored: list[str]) -> dict:
+    """How the rescored lines compare with the raw ones, pairing each detected line with the GT line the raw run matched it to.
+
+    Only matched lines can be scored; a changed line that the raw run left
+    unmatched is counted as changed but neither better nor worse.
+    """
+    gt_of_det: dict[int, str] = {}
+    index = 0
+    for action, gt, _ in alignment:
+        if action == "miss":
+            continue
+        if action == "match":
+            gt_of_det[index] = gt
+        index += 1
+    changed = better_wer = worse_wer = better_cer = worse_cer = 0
+    for position, (before, after) in enumerate(zip(raw, rescored)):
+        if before == after:
+            continue
+        changed += 1
+        gt = gt_of_det.get(position)
+        if gt is None:
+            continue
+        delta_w = _word_errors(gt, after) - _word_errors(gt, before)
+        delta_c = (_char_edit_distance(normalize_text(gt), normalize_text(after))
+                   - _char_edit_distance(normalize_text(gt), normalize_text(before)))
+        better_wer += delta_w < 0
+        worse_wer += delta_w > 0
+        better_cer += delta_c < 0
+        worse_cer += delta_c > 0
+    return {"changed_lines": changed, "better_wer": int(better_wer), "worse_wer": int(worse_wer),
+            "better_cer": int(better_cer), "worse_cer": int(worse_cer)}
+
+
 def evaluate_page(
     name: str,
     image_path: Path,
@@ -208,6 +272,9 @@ def evaluate_page(
     output_dir: Path,
     batch_size: int = 4,
     gt_crops_dir: Path | None = None,
+    nbest: int | None = None,
+    lm: object | None = None,
+    weights: RescoreWeights | None = None,
 ) -> dict:
     """Run detection + recognition on one page and return a results dict."""
     with Image.open(image_path) as src:
@@ -230,10 +297,14 @@ def evaluate_page(
         crop = pad_to_line_aspect(crop)
         crops.append(preprocess_page(crop))
 
-    if crops:
+    nbest_lists: list[list[dict]] = []
+    if not crops:
+        det_texts = []
+    elif nbest is None:
         det_texts = inference.predict_images(crops, batch_size=batch_size, **decoder_opts)
     else:
-        det_texts = []
+        nbest_lists = inference.predict_nbest(crops, num_hypotheses=nbest, batch_size=batch_size, **decoder_opts)
+        det_texts = [str(hypotheses[0]["text"]) for hypotheses in nbest_lists]
 
     # --- Recognition on ground-truth crops (boxes known correct) ---
     gt_crop_texts: list[str] = []
@@ -245,29 +316,31 @@ def evaluate_page(
         if gt_crops:
             gt_crop_texts = inference.predict_images(gt_crops, batch_size=batch_size, **decoder_opts)
 
-    # --- Order-preserving alignment ---
-    alignment = align_lines(gt_lines, det_texts)
-
-    matched_gt = [g for a, g, _ in alignment if a == "match"]
-    matched_det = [d for a, _, d in alignment if a == "match"]
-    n_missed = sum(1 for a, _, _ in alignment if a == "miss")
-    n_extra = sum(1 for a, _, _ in alignment if a == "extra")
-
-    # Recognition proxy: CER/WER only on matched pairs.
-    recog_cer, recog_wer = 0.0, 0.0
-    if matched_gt:
-        recog_cer, recog_wer = compute_cer_wer(matched_gt, matched_det)
+    # --- Order-preserving alignment and metrics (raw beam top-1) ---
+    raw = line_metrics(gt_lines, det_texts)
+    alignment = raw["alignment"]
 
     # Recognition on ground-truth crops: paired one-to-one, so no alignment needed.
     recog_gt_cer, recog_gt_wer = (
         compute_cer_wer(gt_lines, gt_crop_texts) if gt_crop_texts else (0.0, 0.0)
     )
 
-    # End-to-end: full page text comparison (missed lines count as deletions).
-    e2e_cer, e2e_wer = compute_cer_wer(
-        [" ".join(gt_lines)],
-        [" ".join(det_texts)],
-    )
+    # --- The same page with the LM-rescored pick of each n-best list ---
+    rescored: dict | None = None
+    if lm is not None and weights is not None and nbest_lists:
+        rescored_texts = rescore_lines(nbest_lists, lm, weights)
+        rescored = line_metrics(gt_lines, rescored_texts)
+        rescored["det_lines"] = rescored_texts
+        rescored["changes_vs_raw"] = rescoring_changes(alignment, det_texts, rescored_texts)
+        rescored["weights"] = weights.as_dict()
+
+    if nbest_lists:
+        nbest_path = output_dir / "pages" / f"{name}_nbest.jsonl"
+        nbest_path.parent.mkdir(parents=True, exist_ok=True)
+        with nbest_path.open("w", encoding="utf-8") as fh:
+            for position, hypotheses in enumerate(nbest_lists):
+                fh.write(json.dumps({"line_id": f"{name}-{position + 1:04d}", "nbest": hypotheses},
+                                    ensure_ascii=False) + "\n")
 
     # --- Save alignment detail ---
     align_path = output_dir / "pages" / f"{name}_align.json"
@@ -280,6 +353,12 @@ def evaluate_page(
                 "gt_crop_lines": gt_crop_texts,
                 "detection_message": detection.message,
                 "alignment": [{"action": a, "gt": g, "det": d} for a, g, d in alignment],
+                **({"rescored": {
+                    "det_lines": rescored["det_lines"],
+                    "alignment": [{"action": a, "gt": g, "det": d} for a, g, d in rescored["alignment"]],
+                    "changes_vs_raw": rescored["changes_vs_raw"],
+                    "weights": rescored["weights"],
+                }} if rescored is not None else {}),
             },
             fh,
             ensure_ascii=False,
@@ -294,18 +373,22 @@ def evaluate_page(
         "det_line_count": len(boxes),
         "detection_confidence": round(detection.confidence, 3),
         "detection_message": detection.message,
-        "matched_lines": len(matched_gt),
-        "missed_lines": n_missed,
-        "extra_lines": n_extra,
-        "recog_cer": round(recog_cer, 4),
-        "recog_wer": round(recog_wer, 4),
+        "matched_lines": raw["matched_lines"],
+        "missed_lines": raw["missed_lines"],
+        "extra_lines": raw["extra_lines"],
+        "recog_cer": raw["recog_cer"],
+        "recog_wer": raw["recog_wer"],
         "recog_gt_cer": round(recog_gt_cer, 4),
         "recog_gt_wer": round(recog_gt_wer, 4),
         "gt_crop_count": len(gt_crop_texts),
-        "e2e_cer": round(e2e_cer, 4),
-        "e2e_wer": round(e2e_wer, 4),
+        "e2e_cer": raw["e2e_cer"],
+        "e2e_wer": raw["e2e_wer"],
         "overlay_path": str(overlay_path),
         "alignment_path": str(align_path),
+        **({"rescored": {key: rescored[key] for key in
+                         ("matched_lines", "missed_lines", "extra_lines", "recog_cer", "recog_wer",
+                          "e2e_cer", "e2e_wer", "changes_vs_raw", "weights")}}
+           if rescored is not None else {}),
     }
 
 
@@ -317,8 +400,12 @@ def _aggregate_metrics(
     results: list[dict],
     output_dir: Path,
     page_specs: list[tuple[str, Path, Path]],
+    variant: str | None = None,
 ) -> dict:
-    """Recompute aggregate CER/WER from saved alignments and per-page GT."""
+    """Recompute aggregate CER/WER from saved alignments and per-page GT.
+
+    ``variant="rescored"`` reads the rescored lines saved beside the raw ones.
+    """
     all_gt_joined: list[str] = []
     all_det_joined: list[str] = []
     matched_gt_all: list[str] = []
@@ -331,9 +418,12 @@ def _aggregate_metrics(
         align_path = output_dir / "pages" / f"{name}_align.json"
         with align_path.open(encoding="utf-8") as fh:
             align_data = json.load(fh)
+        crop_lines_source = align_data
+        if variant is not None:
+            align_data = align_data[variant]
         all_gt_joined.append(" ".join(gt_lines))
         all_det_joined.append(" ".join(align_data["det_lines"]))
-        crop_lines = align_data.get("gt_crop_lines") or []
+        crop_lines = crop_lines_source.get("gt_crop_lines") or []
         if crop_lines:
             gt_crop_refs.extend(gt_lines)
             gt_crop_preds.extend(crop_lines)
@@ -349,12 +439,15 @@ def _aggregate_metrics(
     agg_recog_gt_cer, agg_recog_gt_wer = (
         compute_cer_wer(gt_crop_refs, gt_crop_preds) if gt_crop_preds else (0.0, 0.0)
     )
+    def total(key: str) -> int:
+        return sum((r["rescored"] if variant == "rescored" else r)[key] for r in results)
+
     return {
         "gt_lines": sum(r["gt_line_count"] for r in results),
         "det_lines": sum(r["det_line_count"] for r in results),
-        "matched_lines": sum(r["matched_lines"] for r in results),
-        "missed_lines": sum(r["missed_lines"] for r in results),
-        "extra_lines": sum(r["extra_lines"] for r in results),
+        "matched_lines": total("matched_lines"),
+        "missed_lines": total("missed_lines"),
+        "extra_lines": total("extra_lines"),
         "recog_cer": round(agg_recog_cer, 4),
         "recog_wer": round(agg_recog_wer, 4),
         "recog_gt_cer": round(agg_recog_gt_cer, 4),
@@ -362,6 +455,10 @@ def _aggregate_metrics(
         "gt_crop_lines": len(gt_crop_preds),
         "e2e_cer": round(agg_e2e_cer, 4),
         "e2e_wer": round(agg_e2e_wer, 4),
+        **({"changes_vs_raw": {
+            key: sum(r["rescored"]["changes_vs_raw"][key] for r in results)
+            for key in ("changed_lines", "better_wer", "worse_wer", "better_cer", "worse_cer")}}
+           if variant == "rescored" else {}),
     }
 
 
@@ -399,6 +496,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
              "exact recognition-only CER/WER that detection cannot affect.",
     )
     parser.add_argument(
+        "--nbest", type=int, default=None,
+        help="Save the N best beams per detected line (pages/<page>_nbest.jsonl); "
+             "the decoder must have at least N beams. Required for --rescore-lm.",
+    )
+    parser.add_argument(
+        "--rescore-lm", type=Path, nargs="+", default=None,
+        help="One or two LM directories; the n-best pick is rescored with them "
+             "instead of taking the beam top-1. Both raw and rescored metrics are reported.",
+    )
+    parser.add_argument("--rescore-lambda", type=float, default=None, help="LM weight, tuned elsewhere (required with --rescore-lm).")
+    parser.add_argument("--rescore-beta", type=float, default=None, help="Per-token weight, tuned elsewhere (required with --rescore-lm).")
+    parser.add_argument("--rescore-mix", type=float, default=1.0, help="Weight of the first LM when two are given.")
+    parser.add_argument(
         "--output-dir", type=Path, required=True,
     )
     return parser.parse_args(argv)
@@ -412,6 +522,17 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(f"Output directory already exists: {args.output_dir}")
     if args.gt_crops_dir is not None and not args.gt_crops_dir.is_dir():
         raise SystemExit(f"Ground-truth crops directory not found: {args.gt_crops_dir}")
+    if args.nbest is not None and args.nbest > int(DECODERS[args.decoder]["num_beams"]):
+        raise SystemExit(f"--nbest {args.nbest} needs a decoder with at least {args.nbest} beams; "
+                         f"{args.decoder} has {DECODERS[args.decoder]['num_beams']}.")
+    lm, weights = None, None
+    if args.rescore_lm is not None:
+        if args.nbest is None or args.rescore_lambda is None or args.rescore_beta is None:
+            raise SystemExit("--rescore-lm needs --nbest, --rescore-lambda and --rescore-beta "
+                             "(tune the weights with scripts/rescore_nbest.py, never on these pages).")
+        weights = RescoreWeights(lam=args.rescore_lambda, beta=args.rescore_beta, mix=args.rescore_mix)
+        print(f"Rescoring with {[str(path) for path in args.rescore_lm]} and {weights.as_dict()}")
+        lm = load_lms(args.rescore_lm, args.rescore_mix)
     args.output_dir.mkdir(parents=True)
 
     page_specs: list[tuple[str, Path, Path]] = []
@@ -435,6 +556,7 @@ def main(argv: list[str] | None = None) -> None:
             name, image_path, gt_path, inference, decoder_opts,
             args.output_dir, batch_size=args.batch_size,
             gt_crops_dir=args.gt_crops_dir,
+            nbest=args.nbest, lm=lm, weights=weights,
         )
         results.append(result)
         gt_crop_part = (
@@ -450,13 +572,19 @@ def main(argv: list[str] | None = None) -> None:
         )
 
     agg = _aggregate_metrics(results, args.output_dir, page_specs)
+    agg_rescored = (_aggregate_metrics(results, args.output_dir, page_specs, variant="rescored")
+                    if lm is not None else None)
 
     summary = {
         "checkpoint": str(args.checkpoint),
         "decoder": args.decoder,
         "date": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
         "pages": len(page_specs),
+        "nbest": args.nbest,
+        "rescoring": ({"lms": [str(path) for path in args.rescore_lm], **weights.as_dict()}
+                      if lm is not None else None),
         "aggregate": agg,
+        "aggregate_rescored": agg_rescored,
         "per_page": results,
     }
     summary_path = args.output_dir / "summary.json"
@@ -468,6 +596,9 @@ def main(argv: list[str] | None = None) -> None:
         "name", "gt_lines", "det_lines", "matched", "missed", "extra",
         "recog_cer", "recog_wer", "recog_gt_cer", "recog_gt_wer", "e2e_cer", "e2e_wer",
     ]
+    if lm is not None:
+        fieldnames += ["rescored_recog_cer", "rescored_recog_wer", "rescored_e2e_cer",
+                       "rescored_e2e_wer", "rescored_changed_lines", "rescored_better_wer", "rescored_worse_wer"]
     with csv_path.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=fieldnames)
         writer.writeheader()
@@ -479,6 +610,15 @@ def main(argv: list[str] | None = None) -> None:
                 "recog_cer": r["recog_cer"], "recog_wer": r["recog_wer"],
                 "recog_gt_cer": r["recog_gt_cer"], "recog_gt_wer": r["recog_gt_wer"],
                 "e2e_cer": r["e2e_cer"], "e2e_wer": r["e2e_wer"],
+                **({
+                    "rescored_recog_cer": r["rescored"]["recog_cer"],
+                    "rescored_recog_wer": r["rescored"]["recog_wer"],
+                    "rescored_e2e_cer": r["rescored"]["e2e_cer"],
+                    "rescored_e2e_wer": r["rescored"]["e2e_wer"],
+                    "rescored_changed_lines": r["rescored"]["changes_vs_raw"]["changed_lines"],
+                    "rescored_better_wer": r["rescored"]["changes_vs_raw"]["better_wer"],
+                    "rescored_worse_wer": r["rescored"]["changes_vs_raw"]["worse_wer"],
+                } if lm is not None else {}),
             })
 
     agg_gt_crop_part = (
@@ -492,6 +632,13 @@ def main(argv: list[str] | None = None) -> None:
         f"{agg_gt_crop_part}"
         f"| e2e CER {agg['e2e_cer']:.1%} WER {agg['e2e_wer']:.1%}"
     )
+    if agg_rescored is not None:
+        print(
+            f"Rescored ({len(page_specs)} pages): "
+            f"recog CER {agg_rescored['recog_cer']:.1%} WER {agg_rescored['recog_wer']:.1%} "
+            f"| e2e CER {agg_rescored['e2e_cer']:.1%} WER {agg_rescored['e2e_wer']:.1%} "
+            f"| {agg_rescored['changes_vs_raw']}"
+        )
     print(f"Summary : {summary_path}")
     print(f"Overlays: {args.output_dir / 'pages' / ''}")
 

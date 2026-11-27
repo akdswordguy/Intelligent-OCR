@@ -207,6 +207,72 @@ epochs, mild augmentation at p=0.5, initialised from `trocr-base-stage1`.
   CER 0.40 end to end (see `docs/REAL_WORLD_PLAN.md`), which is why v4 trains on
   a mixture of IAM, real photos and synthetic lines rather than on IAM alone.
 
+#### v4 results (2026-11-25): run `stage1_v4_20261125`
+
+First mixture run (`docs/REAL_WORLD_PLAN.md` §4): IAM 40% / GNHK 23% /
+school_notebooks 8% / synthetic 29%, 18,000 lines per epoch, peak LR 1e-5,
+`--photo-aug-prob 0.5`, initialised from `stage1_v3_20261121/best_model`.
+Selection metric = mean of IAM validation CER (500 lines) and
+school_notebooks val CER (200 lines). It early-stopped after epoch 7 with
+**best_model = epoch 3** (selection CER 5.97%); epochs 4-7 never beat it.
+All numbers below: `beam4_suppress`, `autocontrast_grayscale`, full splits,
+from `outputs/evaluation/release_20261125/comparison.json`.
+
+| Split | Lines | v3 CER | v4 CER | v3 WER | v4 WER |
+|---|---|---|---|---|---|
+| IAM validation | 2,078 | **3.10%** | 4.36% | **7.93%** | 10.23% |
+| school_notebooks val | 451 | 10.08% | **7.94%** | 23.85% | **19.64%** |
+| real pages (end to end) | 50 | **41.05%** | 41.18% | **70.46%** | 73.42% |
+
+Strict (case-sensitive) v4: IAM 4.51% / 10.74%, school 8.15% / 20.50%.
+0% empty and 0% repeated phrases everywhere.
+
+- **The trade was real but one-sided.** school_notebooks val CER fell 21%
+  relative (10.08% → 7.94%) and WER 18% relative (23.85% → 19.64%): 159 lines
+  better, 83 worse, 209 unchanged. IAM paid for it: CER 3.10% → 4.36%, WER
+  7.93% → 10.23%, with 440 lines worse and only 167 better. **The
+  REAL_WORLD_PLAN gate ("no more than 0.3 CER points worse than v3's 3.10%")
+  failed by about 1 point**, and IAM WER crossed back above 10%.
+- **Real pages did not move.** End-to-end CER 0.4105 → 0.4118 and WER
+  0.7046 → 0.7342 over the same 50 lines, 49 of them matched, 1 missed and 1
+  extra on both checkpoints (detection is unchanged between them).
+
+| Real page | Lines | v3 e2e CER | v4 e2e CER | v3 e2e WER | v4 e2e WER |
+|---|---|---|---|---|---|
+| akd | 1 | 0.7059 | **0.2353** | 0.3333 | 0.6667 |
+| apple | 1 | **0.0303** | 0.1515 | **0.1429** | 0.4286 |
+| bio1 | 18 | **0.3865** | 0.3936 | **0.6753** | 0.7532 |
+| bio2 | 13 | **0.3647** | 0.4912 | **0.6800** | 0.7800 |
+| complex | 1 | 0.2500 | **0.0000** | 0.3333 | **0.0000** |
+| image1 | 13 | **0.4980** | 0.4425 | 0.8642 | **0.8148** |
+| name | 3 | 0.3284 | **0.1791** | 0.5000 | **0.3750** |
+
+  Per page it is a wash of large swings on single-line pages (`akd`, `apple`,
+  `complex`) plus one clear gain (`image1`, `name`) and **one clear
+  regression: `bio2`, the densest ruled page, 0.3647 → 0.4912 CER** (see §
+  below). `bio1`, the other dense page, is flat.
+- **The name page is the evidence that the blocklist worked and the model
+  reads shapes, not memorised strings** (`pages/name_align.json`):
+
+  | Ground truth | v3 | v4 |
+  |---|---|---|
+  | `I am aditya kiran of CSE` | `I am active known of C B.F.C.` | `I am editya kiaon of CSPC` |
+  | `I am no one aswell as swordguy` | `I am no one as well as Sunday` | `I am no one as well as Sunday,` |
+  | `Say my name` | `Say my name.` | `Say my name` |
+
+  v3 replaced the unseen name with common words ("active known"); v4 spells it
+  out almost correctly ("editya kiaon") although "Aditya"/"Kiran" are
+  blocklisted out of all synthetic training text (hard rule 8), so nothing in
+  training taught it those strings. The remaining errors on this page are the
+  acronym `CSE` → `CSPC` and the coinage `swordguy` → `Sunday,`: exactly the
+  out-of-vocabulary cases B2 name protection has to leave alone.
+- **What was learned.** The mixture buys real-world accuracy at IAM's expense
+  at this learning rate, early-stops in 3 epochs, and does nothing for
+  end-to-end real-page error, which is dominated by line detection and by
+  dense ruled pages. v5 therefore raises the IAM share to 55%, drops the
+  learning rate to 5e-6, and adds a hard IAM constraint to the selection
+  metric so no epoch that breaks IAM can be chosen.
+
 ### Phase 3: Push WER below 10%
 Try these in order, measuring each one on validation:
 1. **N-best + language-model rescoring:** take 5–10 beams per line with
@@ -283,6 +349,63 @@ Try these in order, measuring each one on validation:
   5. With weights tuned on WER, CER must be watched: B2 auto-correct must not
      raise CER (spec B2), so it should only use the LM when OCR confidence is low.
 
+#### Phase 3 step 1 applied to the real-world benchmarks (2026-11-27): it is not the win we hoped for
+
+The Phase 3 rescorer was built and measured on IAM only. Applied to the two
+benchmarks the product is judged on, with `stage1_v4_20261125/best_model`,
+`beam8_suppress`, 8 beams per line and **only the WikiText-103 LM** (the
+IAM-train LM is not allowed to speak for real documents):
+
+| school_notebooks val (451 lines, full split) | CER | WER | Lines better / worse (WER) |
+|---|---|---|---|
+| beam4_suppress (app default) | 7.94% | 19.64% | |
+| beam8 top-1 (before rescoring) | 7.70% | 19.36% | |
+| no LM, β only (control) | 7.78% | 19.30% | 7 / 4 |
+| **WikiText LM, cross-fitted** | 7.82% | **19.30%** | 36 / 34 |
+| oracle (best of 8) | 5.29% | 13.97% | |
+
+**The LM buys 0.06 WER points on school_notebooks val — nothing.** The β-only
+control reaches the same WER without an LM at all, CER gets slightly worse
+(7.70% → 7.82%), and the 99 lines it changes split almost evenly: 36 better,
+34 worse. Folds are split by page (`--group-column form_id`: the split has 16
+pages but only 3 writers), weights tuned on one half and reported on the other.
+Weights tuned on all 451 lines: λ 0.10, β 1.1.
+(`outputs/evaluation/rescore_school_val_v4_wiki_20261127/summary.json`,
+n-best in `outputs/evaluation/nbest8_school_val_v4_20261127`.)
+
+| Real pages (7 pages, 50 lines) | CER | WER | Lines changed / better / worse (WER) |
+|---|---|---|---|
+| beam8 top-1, recognition | 38.47% | 70.34% | |
+| **WikiText LM, recognition** | 39.95% | **68.22%** | 17 / 5 / 0 |
+| beam8 top-1, end to end | 40.14% | 71.31% | |
+| **WikiText LM, end to end** | 41.64% | **69.62%** | |
+
+On real pages it is worth **1.7 WER points end to end (71.31% → 69.62%)** and
+costs 1.5 CER points. No line's word error rose, but 9 lines lost characters
+against 6 that gained them: the familiar trade of a near-miss non-word for a
+real but wrong word. Per page the gains are `bio2` (0.740 → 0.700 WER),
+`akd` (0.667 → 0.333, one line) and `image1` (0.827 → 0.815); `apple`,
+`complex` and `name` are untouched. The weights are **not** tuned on these
+pages — 50 lines cannot tune anything — they are the λ 0.10 / β 1.1 tuned on
+school_notebooks val, carried over.
+(`outputs/evaluation/rescore_pages_v4_wiki_20261127/summary.json`.)
+
+- **What was learned.** Rescoring is worth a point or two of WER where error is
+  already very high (real photos) and nothing where it is moderate
+  (school_notebooks). It cannot carry the product goal of WER < 10% on neat
+  handwriting: 19.3% is not 10%, and the oracle over 8 beams is 13.97%, so even
+  a perfect rescorer over this beam list would miss the target. **The recogniser
+  itself has to improve** (v5), and the 8-beam list has to get better before
+  scoring it harder is worth anything.
+- **It does not raise CER on either benchmark by much, and never lowers WER on a
+  line it damages,** so as a *review-time* suggestion engine (B2 step 1) it is
+  safe to offer. As an always-on default decoder it is not worth the extra
+  beams: 8 beams instead of 4 roughly doubles recognition time.
+- **Tooling:** the pick is now one shared function (`src/lm/rescore.py`), the
+  rescorer takes any dataset (`--dataset-csv`, `--group-column`,
+  `--overlap-csv none`), and `scripts/evaluate_realworld.py` takes `--nbest`
+  and `--rescore-lm` and reports every page metric twice, raw and rescored.
+
 ### Phase 4: Only if Phase 3 falls short
 - **TrOCR-large-stage1 with DoRA/LoRA** (rank 64–256). Full fine-tuning of
   the 558M model does not fit in 8 GB. The WACVW 2025 LoRA-vs-fine-tuning study found DoRA at rank 256

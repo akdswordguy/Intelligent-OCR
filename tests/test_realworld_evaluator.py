@@ -13,7 +13,9 @@ from scripts.evaluate_realworld import (
     _char_edit_distance,
     align_lines,
     gt_crop_paths,
+    line_metrics,
     load_gt_lines,
+    rescoring_changes,
 )
 
 
@@ -151,3 +153,65 @@ class TestLoadGtLines(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestLineMetrics(unittest.TestCase):
+    """line_metrics must give the same counts the evaluator used to compute inline."""
+
+    def test_a_perfect_page(self):
+        result = line_metrics(["one two", "three four"], ["one two", "three four"])
+        self.assertEqual((result["matched_lines"], result["missed_lines"], result["extra_lines"]), (2, 0, 0))
+        self.assertEqual((result["recog_cer"], result["e2e_wer"]), (0.0, 0.0))
+
+    def test_a_missed_line_counts_as_deletions_end_to_end(self):
+        result = line_metrics(["one two", "three four"], ["one two"])
+        self.assertEqual((result["matched_lines"], result["missed_lines"]), (1, 1))
+        self.assertEqual(result["recog_wer"], 0.0)       # the matched line is perfect
+        self.assertEqual(result["e2e_wer"], 0.5)         # two of four words are gone
+
+    def test_an_extra_line_is_reported(self):
+        result = line_metrics(["one two"], ["one two", "noise"])
+        self.assertEqual((result["matched_lines"], result["extra_lines"]), (1, 1))
+
+
+class TestRescoringChanges(unittest.TestCase):
+    """Rescoring is only worth keeping if it changes more lines for the better than for the worse."""
+
+    @staticmethod
+    def alignment(pairs):
+        return [(action, gt, det) for action, gt, det in pairs]
+
+    def test_an_improved_line_counts_as_better(self):
+        alignment = self.alignment([("match", "the cat sat", "the cot sat")])
+        changes = rescoring_changes(alignment, ["the cot sat"], ["the cat sat"])
+        self.assertEqual(changes, {"changed_lines": 1, "better_wer": 1, "worse_wer": 0,
+                                   "better_cer": 1, "worse_cer": 0})
+
+    def test_a_damaged_line_counts_as_worse(self):
+        alignment = self.alignment([("match", "the cat sat", "the cat sat")])
+        changes = rescoring_changes(alignment, ["the cat sat"], ["the cat set"])
+        self.assertEqual(changes["worse_wer"], 1)
+        self.assertEqual(changes["better_wer"], 0)
+
+    def test_an_unchanged_line_is_not_counted(self):
+        alignment = self.alignment([("match", "the cat sat", "the cat sat")])
+        self.assertEqual(rescoring_changes(alignment, ["the cat sat"], ["the cat sat"])["changed_lines"], 0)
+
+    def test_a_real_but_wrong_word_costs_characters_without_helping_words(self):
+        """The LM's typical trade, and the reason CER is reported next to WER."""
+        alignment = self.alignment([("match", "the mat", "the mta")])
+        changes = rescoring_changes(alignment, ["the mta"], ["the matter"])
+        self.assertEqual(changes["better_wer"], 0)
+        self.assertEqual(changes["worse_cer"], 1)
+
+    def test_detected_line_indices_skip_missed_ground_truth_lines(self):
+        """A missed GT line consumes no detected line, so later lines must not shift."""
+        alignment = self.alignment([("miss", "first line", ""), ("match", "second line", "second lime")])
+        changes = rescoring_changes(alignment, ["second lime"], ["second line"])
+        self.assertEqual(changes["better_wer"], 1)
+
+    def test_a_changed_line_the_raw_run_left_unmatched_is_only_counted_as_changed(self):
+        alignment = self.alignment([("extra", "", "noise")])
+        changes = rescoring_changes(alignment, ["noise"], ["noises"])
+        self.assertEqual(changes, {"changed_lines": 1, "better_wer": 0, "worse_wer": 0,
+                                   "better_cer": 0, "worse_cer": 0})
