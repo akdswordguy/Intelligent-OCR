@@ -69,7 +69,7 @@ from src.application.mvp_pipeline import preprocess_page  # noqa: E402
 from src.inference.line_detection import detect_text_lines, pad_to_line_aspect  # noqa: E402
 from src.inference.trocr_inference import TrOCRInference  # noqa: E402
 from src.lm.rescore import RescoreWeights, load_lms, rescore_lines  # noqa: E402
-from src.metrics import compute_cer_wer, normalize_text  # noqa: E402
+from src.metrics import compute_cer_wer, normalize_text, strip_list_marker  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -209,20 +209,32 @@ def draw_detection_overlay(
 # ---------------------------------------------------------------------------
 
 def line_metrics(gt_lines: list[str], det_texts: list[str]) -> dict:
-    """Alignment plus the recognition and end-to-end metrics for one set of detected lines."""
+    """Alignment plus the recognition and end-to-end metrics for one set of detected lines.
+
+    Every rate is given twice. The ``*_nomarker`` fields drop one leading list
+    marker from both the transcript and the reading, because a real page
+    carries bullets its transcript does not: `bio2` writes a hand-drawn
+    triangle in front of six lines, so scoring them makes a faithful reading
+    look like an error. The plain fields keep the old meaning so earlier runs
+    stay comparable.
+    """
     alignment = align_lines(gt_lines, det_texts)
     matched_gt = [g for a, g, _ in alignment if a == "match"]
     matched_det = [d for a, _, d in alignment if a == "match"]
-    recog_cer, recog_wer = compute_cer_wer(matched_gt, matched_det) if matched_gt else (0.0, 0.0)
-    e2e_cer, e2e_wer = compute_cer_wer([" ".join(gt_lines)], [" ".join(det_texts)])
-    return {
+    result = {
         "alignment": alignment,
         "matched_lines": len(matched_gt),
         "missed_lines": sum(1 for a, _, _ in alignment if a == "miss"),
         "extra_lines": sum(1 for a, _, _ in alignment if a == "extra"),
-        "recog_cer": round(recog_cer, 4), "recog_wer": round(recog_wer, 4),
-        "e2e_cer": round(e2e_cer, 4), "e2e_wer": round(e2e_wer, 4),
     }
+    for suffix, markers in (("", False), ("_nomarker", True)):
+        recog = compute_cer_wer(matched_gt, matched_det, ignore_list_markers=markers) if matched_gt else (0.0, 0.0)
+        # End to end the page is one string, so each line is stripped first.
+        join = (lambda lines: " ".join(strip_list_marker(line) for line in lines)) if markers else " ".join
+        e2e = compute_cer_wer([join(gt_lines)], [join(det_texts)])
+        result[f"recog_cer{suffix}"], result[f"recog_wer{suffix}"] = round(recog[0], 4), round(recog[1], 4)
+        result[f"e2e_cer{suffix}"], result[f"e2e_wer{suffix}"] = round(e2e[0], 4), round(e2e[1], 4)
+    return result
 
 
 def _word_errors(reference: str, hypothesis: str) -> int:
@@ -324,6 +336,9 @@ def evaluate_page(
     recog_gt_cer, recog_gt_wer = (
         compute_cer_wer(gt_lines, gt_crop_texts) if gt_crop_texts else (0.0, 0.0)
     )
+    recog_gt_cer_nomarker, recog_gt_wer_nomarker = (
+        compute_cer_wer(gt_lines, gt_crop_texts, ignore_list_markers=True) if gt_crop_texts else (0.0, 0.0)
+    )
 
     # --- The same page with the LM-rescored pick of each n-best list ---
     rescored: dict | None = None
@@ -376,18 +391,20 @@ def evaluate_page(
         "matched_lines": raw["matched_lines"],
         "missed_lines": raw["missed_lines"],
         "extra_lines": raw["extra_lines"],
-        "recog_cer": raw["recog_cer"],
-        "recog_wer": raw["recog_wer"],
+        **{key: raw[key] for key in
+           ("recog_cer", "recog_wer", "recog_cer_nomarker", "recog_wer_nomarker",
+            "e2e_cer", "e2e_wer", "e2e_cer_nomarker", "e2e_wer_nomarker")},
         "recog_gt_cer": round(recog_gt_cer, 4),
         "recog_gt_wer": round(recog_gt_wer, 4),
+        "recog_gt_cer_nomarker": round(recog_gt_cer_nomarker, 4),
+        "recog_gt_wer_nomarker": round(recog_gt_wer_nomarker, 4),
         "gt_crop_count": len(gt_crop_texts),
-        "e2e_cer": raw["e2e_cer"],
-        "e2e_wer": raw["e2e_wer"],
         "overlay_path": str(overlay_path),
         "alignment_path": str(align_path),
         **({"rescored": {key: rescored[key] for key in
                          ("matched_lines", "missed_lines", "extra_lines", "recog_cer", "recog_wer",
-                          "e2e_cer", "e2e_wer", "changes_vs_raw", "weights")}}
+                          "recog_cer_nomarker", "recog_wer_nomarker", "e2e_cer", "e2e_wer",
+                          "e2e_cer_nomarker", "e2e_wer_nomarker", "changes_vs_raw", "weights")}}
            if rescored is not None else {}),
     }
 
@@ -406,8 +423,10 @@ def _aggregate_metrics(
 
     ``variant="rescored"`` reads the rescored lines saved beside the raw ones.
     """
-    all_gt_joined: list[str] = []
-    all_det_joined: list[str] = []
+    # Kept as line lists, not joined strings: a page's markers sit at the start
+    # of each line, so they have to be stripped before the page is joined.
+    all_gt_lines: list[list[str]] = []
+    all_det_lines: list[list[str]] = []
     matched_gt_all: list[str] = []
     matched_det_all: list[str] = []
     gt_crop_refs: list[str] = []
@@ -421,8 +440,8 @@ def _aggregate_metrics(
         crop_lines_source = align_data
         if variant is not None:
             align_data = align_data[variant]
-        all_gt_joined.append(" ".join(gt_lines))
-        all_det_joined.append(" ".join(align_data["det_lines"]))
+        all_gt_lines.append(gt_lines)
+        all_det_lines.append(list(align_data["det_lines"]))
         crop_lines = crop_lines_source.get("gt_crop_lines") or []
         if crop_lines:
             gt_crop_refs.extend(gt_lines)
@@ -432,13 +451,18 @@ def _aggregate_metrics(
                 matched_gt_all.append(entry["gt"])
                 matched_det_all.append(entry["det"])
 
-    agg_e2e_cer, agg_e2e_wer = compute_cer_wer(all_gt_joined, all_det_joined)
-    agg_recog_cer, agg_recog_wer = (
-        compute_cer_wer(matched_gt_all, matched_det_all) if matched_gt_all else (0.0, 0.0)
-    )
-    agg_recog_gt_cer, agg_recog_gt_wer = (
-        compute_cer_wer(gt_crop_refs, gt_crop_preds) if gt_crop_preds else (0.0, 0.0)
-    )
+    rates: dict[str, float] = {}
+    for suffix, markers in (("", False), ("_nomarker", True)):
+        def join(pages: list[list[str]], markers: bool = markers) -> list[str]:
+            return [" ".join(strip_list_marker(line) if markers else line for line in page) for page in pages]
+
+        e2e = compute_cer_wer(join(all_gt_lines), join(all_det_lines))
+        recog = (compute_cer_wer(matched_gt_all, matched_det_all, ignore_list_markers=markers)
+                 if matched_gt_all else (0.0, 0.0))
+        crops = (compute_cer_wer(gt_crop_refs, gt_crop_preds, ignore_list_markers=markers)
+                 if gt_crop_preds else (0.0, 0.0))
+        for name, (cer, wer) in (("e2e", e2e), ("recog", recog), ("recog_gt", crops)):
+            rates[f"{name}_cer{suffix}"], rates[f"{name}_wer{suffix}"] = round(cer, 4), round(wer, 4)
     def total(key: str) -> int:
         return sum((r["rescored"] if variant == "rescored" else r)[key] for r in results)
 
@@ -448,13 +472,8 @@ def _aggregate_metrics(
         "matched_lines": total("matched_lines"),
         "missed_lines": total("missed_lines"),
         "extra_lines": total("extra_lines"),
-        "recog_cer": round(agg_recog_cer, 4),
-        "recog_wer": round(agg_recog_wer, 4),
-        "recog_gt_cer": round(agg_recog_gt_cer, 4),
-        "recog_gt_wer": round(agg_recog_gt_wer, 4),
+        **rates,
         "gt_crop_lines": len(gt_crop_preds),
-        "e2e_cer": round(agg_e2e_cer, 4),
-        "e2e_wer": round(agg_e2e_wer, 4),
         **({"changes_vs_raw": {
             key: sum(r["rescored"]["changes_vs_raw"][key] for r in results)
             for key in ("changed_lines", "better_wer", "worse_wer", "better_cer", "worse_cer")}}
@@ -568,7 +587,8 @@ def main(argv: list[str] | None = None) -> None:
             f"matched {result['matched_lines']} missed {result['missed_lines']} extra {result['extra_lines']} "
             f"| recog CER {result['recog_cer']:.1%} WER {result['recog_wer']:.1%} "
             f"{gt_crop_part}"
-            f"| e2e CER {result['e2e_cer']:.1%} WER {result['e2e_wer']:.1%}"
+            f"| e2e CER {result['e2e_cer']:.1%} WER {result['e2e_wer']:.1%} "
+            f"(no markers {result['e2e_cer_nomarker']:.1%}/{result['e2e_wer_nomarker']:.1%})"
         )
 
     agg = _aggregate_metrics(results, args.output_dir, page_specs)
@@ -595,6 +615,8 @@ def main(argv: list[str] | None = None) -> None:
     fieldnames = [
         "name", "gt_lines", "det_lines", "matched", "missed", "extra",
         "recog_cer", "recog_wer", "recog_gt_cer", "recog_gt_wer", "e2e_cer", "e2e_wer",
+        "recog_cer_nomarker", "recog_wer_nomarker", "recog_gt_cer_nomarker", "recog_gt_wer_nomarker",
+        "e2e_cer_nomarker", "e2e_wer_nomarker",
     ]
     if lm is not None:
         fieldnames += ["rescored_recog_cer", "rescored_recog_wer", "rescored_e2e_cer",
@@ -607,9 +629,10 @@ def main(argv: list[str] | None = None) -> None:
                 "name": r["name"], "gt_lines": r["gt_line_count"],
                 "det_lines": r["det_line_count"], "matched": r["matched_lines"],
                 "missed": r["missed_lines"], "extra": r["extra_lines"],
-                "recog_cer": r["recog_cer"], "recog_wer": r["recog_wer"],
-                "recog_gt_cer": r["recog_gt_cer"], "recog_gt_wer": r["recog_gt_wer"],
-                "e2e_cer": r["e2e_cer"], "e2e_wer": r["e2e_wer"],
+                **{key: r[key] for key in (
+                    "recog_cer", "recog_wer", "recog_gt_cer", "recog_gt_wer", "e2e_cer", "e2e_wer",
+                    "recog_cer_nomarker", "recog_wer_nomarker", "recog_gt_cer_nomarker",
+                    "recog_gt_wer_nomarker", "e2e_cer_nomarker", "e2e_wer_nomarker")},
                 **({
                     "rescored_recog_cer": r["rescored"]["recog_cer"],
                     "rescored_recog_wer": r["rescored"]["recog_wer"],
@@ -630,7 +653,8 @@ def main(argv: list[str] | None = None) -> None:
         f"det {agg['det_lines']}/{agg['gt_lines']} "
         f"| recog CER {agg['recog_cer']:.1%} WER {agg['recog_wer']:.1%} "
         f"{agg_gt_crop_part}"
-        f"| e2e CER {agg['e2e_cer']:.1%} WER {agg['e2e_wer']:.1%}"
+        f"| e2e CER {agg['e2e_cer']:.1%} WER {agg['e2e_wer']:.1%} "
+        f"(no markers {agg['e2e_cer_nomarker']:.1%}/{agg['e2e_wer_nomarker']:.1%})"
     )
     if agg_rescored is not None:
         print(

@@ -50,6 +50,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--decoder", default=APP_DEFAULT_DECODER)
     parser.add_argument("--limit", type=int, default=None, help="Smoke test: cap the line count of the two line benchmarks.")
     parser.add_argument("--skip", nargs="*", default=(), choices=("iam", "school", "pages"), help="Benchmarks to leave out.")
+    parser.add_argument("--gt-crops-dir", type=Path, default=None,
+                        help="Ground-truth line crops for the real pages, so recognition is scored on boxes known to be "
+                             "right and the gap to end-to-end is what line detection costs "
+                             "(scripts/make_gold_line_crops.py writes them).")
+    parser.add_argument("--final-test-run", type=str, default=None, metavar="REASON",
+                        help="Also read the sealed IAM test split, once, recording who asked and why. Validation is "
+                             "what every decision is made on (CLAUDE.md hard rule 1); this only reports.")
     return parser.parse_args(argv)
 
 
@@ -129,6 +136,16 @@ def main(argv: list[str] | None = None) -> None:
             run(command, f"{name}: IAM validation")
             results[name]["iam_validation"] = line_metrics(iam_dir / "summary.json", args.decoder)
 
+            if args.final_test_run:
+                test_dir = target / "iam_test"
+                command = [python, "scripts/evaluate_ocr_checkpoints.py",
+                           "--split", "test", "--final-test-run", args.final_test_run,
+                           "--candidate-checkpoint", str(checkpoint), "--checkpoints", "candidate",
+                           "--preprocessors", PREPROCESSING, "--decoders", args.decoder,
+                           "--output-dir", str(test_dir)]
+                run(command, f"{name}: IAM TEST (sealed split)")
+                results[name]["iam_test"] = line_metrics(test_dir / "summary.json", args.decoder)
+
         if "school" not in args.skip:
             school_dir = target / "school_notebooks_val"
             command = [python, "scripts/evaluate_ocr_checkpoints.py",
@@ -146,6 +163,8 @@ def main(argv: list[str] | None = None) -> None:
             command = [python, "scripts/evaluate_realworld.py",
                        "--checkpoint", str(checkpoint), "--decoder", args.decoder,
                        "--output-dir", str(pages_dir)]
+            if args.gt_crops_dir is not None:
+                command += ["--gt-crops-dir", str(args.gt_crops_dir)]
             for page_name, image, gt_path in pages:
                 command += ["--page", page_name, str(image), str(gt_path)]
             run(command, f"{name}: real pages ({len(pages)})")
@@ -153,23 +172,33 @@ def main(argv: list[str] | None = None) -> None:
 
     (output_dir / "comparison.json").write_text(
         json.dumps({"decoder": args.decoder, "preprocessing": PREPROCESSING,
+                    "final_test_run": args.final_test_run,
+                    "gt_crops_dir": str(args.gt_crops_dir) if args.gt_crops_dir else None,
                     "checkpoints": {name: str(path) for name, path in checkpoints.items()},
                     "results": results}, indent=2) + "\n", encoding="utf-8")
 
     print("\n=== Summary (decoder " + args.decoder + ")")
-    print(f"{'checkpoint':<12}{'IAM val CER':>13}{'WER':>8}{'school CER':>12}{'WER':>8}{'pages e2e CER':>15}{'WER':>8}{'lines':>8}")
+    header = (f"{'checkpoint':<12}{'IAM val CER':>13}{'WER':>8}{'school CER':>12}{'WER':>8}"
+              f"{'pages e2e CER':>15}{'WER':>8}{'gold crop CER':>15}{'WER':>8}")
+    if args.final_test_run:
+        header += f"{'IAM TEST CER':>14}{'WER':>8}"
+    print(header)
     for name in checkpoints:
         iam = results[name].get("iam_validation", {})
+        test = results[name].get("iam_test", {})
         school = results[name].get("school_notebooks_val", {})
         real = results[name].get("real_pages", {})
 
         def show(value: object, width: int = 8) -> str:
             return f"{value:>{width}.4f}" if isinstance(value, (int, float)) else f"{'-':>{width}}"
 
-        print(f"{name:<12}{show(iam.get('cer'), 13)}{show(iam.get('wer'))}"
-              f"{show(school.get('cer'), 12)}{show(school.get('wer'))}"
-              f"{show(real.get('e2e_cer'), 15)}{show(real.get('e2e_wer'))}"
-              f"{str(iam.get('sample_count', '-')):>8}")
+        row = (f"{name:<12}{show(iam.get('cer'), 13)}{show(iam.get('wer'))}"
+               f"{show(school.get('cer'), 12)}{show(school.get('wer'))}"
+               f"{show(real.get('e2e_cer'), 15)}{show(real.get('e2e_wer'))}"
+               f"{show(real.get('recog_gt_cer'), 15)}{show(real.get('recog_gt_wer'))}")
+        if args.final_test_run:
+            row += f"{show(test.get('cer'), 14)}{show(test.get('wer'))}"
+        print(row)
     print(f"\nWritten to {output_dir}")
 
 

@@ -92,6 +92,10 @@ def write_cache(args: argparse.Namespace, rows: list[dict]) -> None:
     inference = TrOCRInference(checkpoint_path=str(args.checkpoint))
     lines = inference.predict_with_confidence(images, num_alternatives=args.alternatives,
                                               batch_size=args.batch_size, **DECODERS[args.decoder])
+    # predict_with_confidence raises num_beams to num_alternatives, so the
+    # preset's name alone does not say how the baseline was decoded: a
+    # beam4_suppress cache with 5 alternatives really decodes with 5 beams and
+    # scores differently from the evaluator's beam4. Record what actually ran.
     path = args.output_dir / CACHE_NAME
     with path.open("w", encoding="utf-8") as handle:
         for row, line in zip(rows, lines):
@@ -105,6 +109,7 @@ def write_cache(args: argparse.Namespace, rows: list[dict]) -> None:
             }, ensure_ascii=False) + "\n")
     (args.output_dir / "cache_manifest.json").write_text(json.dumps({
         "checkpoint": str(args.checkpoint), "decoder": args.decoder, "alternatives": args.alternatives,
+        "effective_num_beams": max(int(DECODERS[args.decoder]["num_beams"]), args.alternatives),
         "dataset_csv": str(args.dataset_csv), "lines": len(rows),
     }, indent=2) + "\n", encoding="utf-8")
     print(f"Cached {len(rows)} lines in {path}")

@@ -367,10 +367,20 @@ It is not a training bug and nothing in `data/` should change for it (hard rule
 
 At p=0.5 a crop collects about four stacked transforms, and a model that never
 trained on them still reads it at 3.82% CER: the picture still supports its
-transcript, so the supervision is not noise. Dropping to 0.35 is worth about
-0.1 CER points of that gap - not a fix for `bio2`, but a cheap concession to
-v5's binding constraint, which is IAM.
+transcript, so the supervision is not noise.
 (`outputs/evaluation/photo_aug_sensitivity_20261127.json`.)
+
+**What this table does not show (corrected 2026-11-27).** It measures how much
+harder an augmented crop is to *read*, not whether training on augmented crops
+helps or hurts IAM. The two are different questions, and only a training
+comparison answers the second. An earlier version of this section read a
+"0.1 IAM CER points" saving for p=0.35 out of the 3.82% / 3.72% gap above;
+that number is about readability and says nothing about the trained model, so
+it has been withdrawn. **v5 runs at `--photo-aug-prob 0.2`** at the user's
+instruction, as the lowest setting that still shows the model coloured ink,
+ruled paper and camera blur. Whether augmentation strength helps or hurts IAM
+remains untested; the honest way to settle it is two runs that differ only in
+that flag.
 
 ### The v5 run (prepared 2026-11-27, not yet trained)
 
@@ -388,7 +398,8 @@ three things and nothing else.
 | **total** | | | | **17,000** | |
 
 1. **IAM is the majority again** (55%), and `--epoch-lines 17000` makes that
-   exactly one pass over IAM train per epoch.
+   exactly one pass over IAM train per epoch: `data/processed/train.csv` holds
+   9,350 lines and 17,000 x 0.55 = 9,350, confirmed before the run started.
 2. **Peak LR 5e-6**, half of v4's, over 8 epochs, again from
    `stage1_v3_20261121/best_model`: v3 is already at the target, so v5 should
    move it as little as the new domain allows.
@@ -399,11 +410,97 @@ three things and nothing else.
    which is the point. Until some epoch meets it, `best_model` is the best
    epoch regardless and its recipe says `meets_val_cer_limit: false`; the run
    ends with a warning if none ever does.
-4. `--photo-aug-prob 0.35` (above).
+4. `--photo-aug-prob 0.2` (above): v4 ran at 0.5, and no measurement says what
+   the right level is, so v5 takes the low end while IAM is the constraint.
 
 **Gate:** IAM validation CER <= 3.4% and WER < 10%, school_notebooks val WER
 below v4's 19.64%. If no epoch meets the IAM constraint, the mixture - not the
 selection rule - is what has to change next.
+
+### Real pages scored on gold line crops (2026-11-27): half the error is segmentation
+
+The user's pages never had ground-truth line crops, so `recog_gt` was always
+0 lines and detection and recognition could not be told apart.
+`scripts/make_gold_line_crops.py` now builds them: the app's own detector
+proposes boxes, `trim_box_to_ink` tightens each one, and the two pages the
+detector gets wrong (`bio1` misses `grains.`, `image1` doubles its last line)
+were corrected by hand from a ruler overlay. All 50 boxes were then checked
+one by one against the transcript on a contact sheet. Boxes:
+`data/derived/user_pages_gt_crops/line_boxes.json`; `--retrim` re-tightens any
+box edited by hand.
+
+`beam4_suppress`, 7 pages, 50 lines
+(`outputs/evaluation/goldcrops_{v3,v4}_20261127/summary.json`):
+
+| | v3 CER | v4 CER | v3 WER | v4 WER |
+|---|---|---|---|---|
+| end to end (detect + read) | 41.0% | 41.2% | 70.5% | 73.4% |
+| detected crops, aligned | 39.5% | 39.5% | 69.1% | 72.5% |
+| **gold crops (boxes known right)** | **20.5%** | **20.3%** | **52.7%** | **51.9%** |
+
+| Page | Lines | v3 detected | v3 gold | v4 detected | v4 gold |
+|---|---|---|---|---|---|
+| akd | 1 | 70.6% | 70.6% | 23.5% | 35.3% |
+| apple | 1 | 3.0% | 3.0% | 15.2% | 3.0% |
+| bio1 | 18 | 39.1% | **15.9%** | 40.4% | **12.8%** |
+| bio2 | 13 | 37.8% | **12.5%** | 51.2% | **23.5%** |
+| complex | 1 | 25.0% | 25.0% | 0.0% | 0.0% |
+| image1 | 13 | 43.7% | 30.5% | 36.8% | 27.2% |
+| name | 3 | 33.9% | 20.0% | 18.5% | 24.6% |
+(CER; the single-line pages have no segmentation to get wrong, so their two
+columns differ only where the trimmed gold box differs from the detector's.)
+
+- **Line segmentation costs about 20 CER points, roughly half the total.**
+  Give the recogniser correct boxes and CER falls from 41% to 20%. On the two
+  dense ruled pages the effect is far larger than that: `bio1` 39.1% -> 15.9%
+  and `bio2` 37.8% -> 12.5% for v3.
+- **v3 and v4 are the same recogniser on these pages** once boxes are right:
+  20.5% against 20.3% CER, 52.7% against 51.9% WER. Every per-page swing in
+  the v4 table above - `akd` 0.71 -> 0.24, `apple` 0.03 -> 0.15 - was
+  segmentation and single-line noise, not recognition. **The v4 mixture did not
+  make the recogniser better on real photos.**
+- **So the next real-world win is line detection, not the recogniser.** R1 (a
+  trained line detector, `docs/REAL_WORLD_PLAN.md`) is worth more than any
+  further mixture tuning: it is the larger half of the error and nothing in v4
+  or v5 touches it.
+- The gold crops are a frozen benchmark from here on. They are built from the
+  pages and transcripts that already existed; nothing under `data/raw/`,
+  `data/processed/` or any split CSV changed.
+
+### Scoring leading list markers (2026-11-27)
+
+`bio2.txt` is unchanged. Instead the scorer drops one leading list marker
+(bullet glyph, dash, arrow, or a numbered or lettered item) from **both** the
+transcript and the reading, in `src/metrics.py`
+(`ignore_list_markers=True`, `strip_list_marker`). It is off by default and on
+for page-level scoring, where a page carries margin bullets its transcript
+does not. `scripts/evaluate_realworld.py` reports every rate twice, plain and
+`*_nomarker`.
+
+It is symmetric, so it removes the credit as well as the penalty: a page whose
+transcript records its bullets, and whose reading got them right, scores a
+little worse without them.
+
+| Page (e2e) | v3 CER | v3 CER* | v4 CER | v4 CER* | v3 WER | v3 WER* | v4 WER | v4 WER* |
+|---|---|---|---|---|---|---|---|---|
+| bio1 | 38.65% | 38.97% | 39.36% | 38.43% | 67.53% | 68.42% | 75.32% | 72.37% |
+| **bio2** | 36.47% | 36.47% | **49.12%** | **44.12%** | 68.00% | 68.00% | **78.00%** | **66.00%** |
+| image1 | 49.80% | 51.23% | 44.25% | 44.67% | 86.42% | 91.89% | 81.48% | 81.08% |
+| akd / apple / complex / name | unchanged | | | | | | | |
+| **all 7 pages** | 41.05% | 41.54% | 41.18% | **39.83%** | 70.46% | 72.05% | 73.42% | **69.43%** |
+(* = leading list markers ignored. `outputs/evaluation/release_20261125/nomarker_rescore_20261127.json`.)
+
+- **On `bio2` the regression was the marker.** v4's WER goes 78.00% -> 66.00%,
+  from 10 points worse than v3 to 2 points **better**. Its CER stays worse
+  (44.12% against 36.47%): the two lines v4 returns in capitals are a real
+  regression, and marker scoring does not excuse them.
+- **Over all seven pages the conclusion reverses.** v4 was 0.13 CER points and
+  2.96 WER points worse than v3; ignoring markers it is 1.71 CER points and
+  2.62 WER points **better**. v3 gets slightly worse (41.05% -> 41.54%) because
+  it was being paid for markers it read correctly on `image1`.
+- This changes how `bio2` and the aggregate read; it does not change the gold
+  crop finding above, which is about boxes, not bullets.
+
 
 ## 5. Step R3: real-world page features
 

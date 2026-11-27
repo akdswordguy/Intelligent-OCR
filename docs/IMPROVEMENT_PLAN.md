@@ -349,62 +349,164 @@ Try these in order, measuring each one on validation:
   5. With weights tuned on WER, CER must be watched: B2 auto-correct must not
      raise CER (spec B2), so it should only use the LM when OCR confidence is low.
 
-#### Phase 3 step 1 applied to the real-world benchmarks (2026-11-27): it is not the win we hoped for
+#### Phase 3 step 1 applied to the real-world benchmarks (2026-11-27): it is not the win we hoped for
+
+
+
+The Phase 3 rescorer was built and measured on IAM only. Applied to the two
+
+benchmarks the product is judged on, with `stage1_v4_20261125/best_model`,
+
+`beam8_suppress`, 8 beams per line and **only the WikiText-103 LM** (the
+
+IAM-train LM is not allowed to speak for real documents):
+
+
+
+| school_notebooks val (451 lines, full split) | CER | WER | Lines better / worse (WER) |
+
+|---|---|---|---|
+
+| beam4_suppress (app default) | 7.94% | 19.64% | |
+
+| beam8 top-1 (before rescoring) | 7.70% | 19.36% | |
+
+| no LM, β only (control) | 7.78% | 19.30% | 7 / 4 |
+
+| **WikiText LM, cross-fitted** | 7.82% | **19.30%** | 36 / 34 |
+
+| oracle (best of 8) | 5.29% | 13.97% | |
+
+
+
+**The LM buys 0.06 WER points on school_notebooks val — nothing.** The β-only
+
+control reaches the same WER without an LM at all, CER gets slightly worse
+
+(7.70% → 7.82%), and the 99 lines it changes split almost evenly: 36 better,
+
+34 worse. Folds are split by page (`--group-column form_id`: the split has 16
+
+pages but only 3 writers), weights tuned on one half and reported on the other.
+
+Weights tuned on all 451 lines: λ 0.10, β 1.1.
+
+(`outputs/evaluation/rescore_school_val_v4_wiki_20261127/summary.json`,
+
+n-best in `outputs/evaluation/nbest8_school_val_v4_20261127`.)
+
+
+
+| Real pages (7 pages, 50 lines) | CER | WER | Lines changed / better / worse (WER) |
+
+|---|---|---|---|
+
+| beam8 top-1, recognition | 38.47% | 70.34% | |
+
+| **WikiText LM, recognition** | 39.95% | **68.22%** | 17 / 5 / 0 |
+
+| beam8 top-1, end to end | 40.14% | 71.31% | |
+
+| **WikiText LM, end to end** | 41.64% | **69.62%** | |
+
+
+
+On real pages it is worth **1.7 WER points end to end (71.31% → 69.62%)** and
+
+costs 1.5 CER points. No line's word error rose, but 9 lines lost characters
+
+against 6 that gained them: the familiar trade of a near-miss non-word for a
+
+real but wrong word. Per page the gains are `bio2` (0.740 → 0.700 WER),
+
+`akd` (0.667 → 0.333, one line) and `image1` (0.827 → 0.815); `apple`,
+
+`complex` and `name` are untouched. The weights are **not** tuned on these
+
+pages — 50 lines cannot tune anything — they are the λ 0.10 / β 1.1 tuned on
+
+school_notebooks val, carried over.
+
+(`outputs/evaluation/rescore_pages_v4_wiki_20261127/summary.json`.)
+
+
+
+- **What was learned.** Rescoring is worth a point or two of WER where error is
+
+  already very high (real photos) and nothing where it is moderate
+
+  (school_notebooks). It cannot carry the product goal of WER < 10% on neat
+
+  handwriting: 19.3% is not 10%, and the oracle over 8 beams is 13.97%, so even
+
+  a perfect rescorer over this beam list would miss the target. **The recogniser
+
+  itself has to improve** (v5), and the 8-beam list has to get better before
+
+  scoring it harder is worth anything.
+
+- **It does not raise CER on either benchmark by much, and never lowers WER on a
+
+  line it damages,** so as a *review-time* suggestion engine (B2 step 1) it is
+
+  safe to offer. As an always-on default decoder it is not worth the extra
+
+  beams: 8 beams instead of 4 roughly doubles recognition time.
+
+- **Tooling:** the pick is now one shared function (`src/lm/rescore.py`), the
+
+  rescorer takes any dataset (`--dataset-csv`, `--group-column`,
+
+  `--overlap-csv none`), and `scripts/evaluate_realworld.py` takes `--nbest`
+
+  and `--rescore-lm` and reports every page metric twice, raw and rescored.
+
+
+
+#### One baseline for school_notebooks val (2026-11-27)
 
-The Phase 3 rescorer was built and measured on IAM only. Applied to the two
-benchmarks the product is judged on, with `stage1_v4_20261125/best_model`,
-`beam8_suppress`, 8 beams per line and **only the WikiText-103 LM** (the
-IAM-train LM is not allowed to speak for real documents):
+The three numbers reported for v4 on school_notebooks val were three different
+beam widths, not three measurements of the same thing. Everything else was
+identical: `stage1_v4_20261125/best_model`, `autocontrast_grayscale`, all 451
+lines (the full split), length penalty 1.0, repetition penalty 1.0, no n-gram
+blocking, 64 new tokens, special tokens suppressed, case-insensitive metrics.
 
-| school_notebooks val (451 lines, full split) | CER | WER | Lines better / worse (WER) |
-|---|---|---|---|
-| beam4_suppress (app default) | 7.94% | 19.64% | |
-| beam8 top-1 (before rescoring) | 7.70% | 19.36% | |
-| no LM, β only (control) | 7.78% | 19.30% | 7 / 4 |
-| **WikiText LM, cross-fitted** | 7.82% | **19.30%** | 36 / 34 |
-| oracle (best of 8) | 5.29% | 13.97% | |
+| Reported | Script | Preset | Beams actually used | CER | WER |
+|---|---|---|---|---|---|
+| 7.94% / 19.64% | `evaluate_ocr_checkpoints.py` | `beam4_suppress` | 4 | 7.94% | 19.64% |
+| 7.87% / 19.55% | `evaluate_autocorrect.py --cache` | `beam4_suppress` | **5** | 7.87% | 19.55% |
+| 7.70% / 19.36% | `evaluate_ocr_checkpoints.py --nbest 8` | `beam8_suppress` | 8 | 7.70% | 19.36% |
 
-**The LM buys 0.06 WER points on school_notebooks val — nothing.** The β-only
-control reaches the same WER without an LM at all, CER gets slightly worse
-(7.70% → 7.82%), and the 99 lines it changes split almost evenly: 36 better,
-34 worse. Folds are split by page (`--group-column form_id`: the split has 16
-pages but only 3 writers), weights tuned on one half and reported on the other.
-Weights tuned on all 451 lines: λ 0.10, β 1.1.
-(`outputs/evaluation/rescore_school_val_v4_wiki_20261127/summary.json`,
-n-best in `outputs/evaluation/nbest8_school_val_v4_20261127`.)
+The middle row is the trap: `predict_with_confidence` raises `num_beams` to
+`num_alternatives` so that every alternative it shows is a real beam, so a
+`beam4_suppress` cache asking for 5 alternatives decodes with **5** beams. The
+preset's name said beam4 and the number was a beam5 number. The cache manifest
+now records `effective_num_beams`, and more beams is monotonically better here
+(4 -> 5 -> 8 gives 19.64% -> 19.55% -> 19.36%).
 
-| Real pages (7 pages, 50 lines) | CER | WER | Lines changed / better / worse (WER) |
-|---|---|---|---|
-| beam8 top-1, recognition | 38.47% | 70.34% | |
-| **WikiText LM, recognition** | 39.95% | **68.22%** | 17 / 5 / 0 |
-| beam8 top-1, end to end | 40.14% | 71.31% | |
-| **WikiText LM, end to end** | 41.64% | **69.62%** | |
+**Restated against one baseline.** Both methods are now measured against
+`beam8_suppress` top-1, 451 lines, v4 - CER 7.70%, WER 19.36%. The
+recognition for both comes from the same 8 beams per line; the n-best top-1
+and the confidence cache agree on all 451 lines, character for character.
 
-On real pages it is worth **1.7 WER points end to end (71.31% → 69.62%)** and
-costs 1.5 CER points. No line's word error rose, but 9 lines lost characters
-against 6 that gained them: the familiar trade of a near-miss non-word for a
-real but wrong word. Per page the gains are `bio2` (0.740 → 0.700 WER),
-`akd` (0.667 → 0.333, one line) and `image1` (0.827 → 0.815); `apple`,
-`complex` and `name` are untouched. The weights are **not** tuned on these
-pages — 50 lines cannot tune anything — they are the λ 0.10 / β 1.1 tuned on
-school_notebooks val, carried over.
-(`outputs/evaluation/rescore_pages_v4_wiki_20261127/summary.json`.)
+| On the common beam8 baseline | CER | WER | Edits | Helpful | Harmful |
+|---|---|---|---|---|---|
+| baseline (beam8 top-1) | 7.70% | 19.36% | | | |
+| + WikiText LM rescoring (cross-fitted) | 7.82% | 19.30% | 99 changed | 36 | 34 |
+| + B2 auto-correct (ceiling 0.30, distance 1) | 7.76% | **19.25%** | 16 | 3 | **0** |
 
-- **What was learned.** Rescoring is worth a point or two of WER where error is
-  already very high (real photos) and nothing where it is moderate
-  (school_notebooks). It cannot carry the product goal of WER < 10% on neat
-  handwriting: 19.3% is not 10%, and the oracle over 8 beams is 13.97%, so even
-  a perfect rescorer over this beam list would miss the target. **The recogniser
-  itself has to improve** (v5), and the 8-beam list has to get better before
-  scoring it harder is worth anything.
-- **It does not raise CER on either benchmark by much, and never lowers WER on a
-  line it damages,** so as a *review-time* suggestion engine (B2 step 1) it is
-  safe to offer. As an always-on default decoder it is not worth the extra
-  beams: 8 beams instead of 4 roughly doubles recognition time.
-- **Tooling:** the pick is now one shared function (`src/lm/rescore.py`), the
-  rescorer takes any dataset (`--dataset-csv`, `--group-column`,
-  `--overlap-csv none`), and `scripts/evaluate_realworld.py` takes `--nbest`
-  and `--rescore-lm` and reports every page metric twice, raw and rescored.
+- **Rescoring:** -0.06 WER points, +0.12 CER points. Unchanged by the
+  correction, because it was already measured on beam8.
+- **B2 auto-correct:** -0.11 WER points, **+0.06 CER points**. On the weaker
+  beam5 baseline it was -0.14 WER with CER flat, so part of what it fixed was
+  work the eighth beam does for free. **It therefore no longer meets the spec's
+  bar for being on by default** ("lowers WER without raising CER"), and it
+  stays what it already is in the app: a suggestion the reader accepts or
+  rejects, where 0 harmful edits in 451 lines is the number that matters.
+  (`outputs/evaluation/autocorrect_school_val_v4_beam8_20261127/`.)
+- Neither method is close to the product goal. Against the same baseline the
+  8-beam oracle is 13.97% WER.
+
 
 ### Phase 4: Only if Phase 3 falls short
 - **TrOCR-large-stage1 with DoRA/LoRA** (rank 64–256). Full fine-tuning of

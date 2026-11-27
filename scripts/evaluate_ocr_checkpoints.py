@@ -1,7 +1,12 @@
 """Compare local TrOCR checkpoints on the same IAM validation samples.
 
-The evaluator never downloads weights or reads the test split. Each completed
-configuration is written immediately and can be skipped when resuming.
+The evaluator never downloads weights. Each completed configuration is written
+immediately and can be skipped when resuming.
+
+**The IAM test split is sealed.** Reading it also needs
+``--final-test-run "<who asked and why>"``, which goes in the run manifest: it
+may be read once, at the end, with the configuration already chosen on
+validation (CLAUDE.md hard rule 1).
 """
 
 from __future__ import annotations
@@ -33,7 +38,10 @@ REPEATED_PHRASE = re.compile(r"\b([\w']+)(?:\s+\1){2,}\b", re.IGNORECASE | re.UN
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--split", choices=("validation",), default="validation")
+    parser.add_argument("--split", choices=("validation", "test"), default="validation")
+    parser.add_argument("--final-test-run", type=str, default=None, metavar="REASON",
+                        help="Required for the sealed split: who asked for it to be read, and why. "
+                             "It is recorded in the run manifest.")
     parser.add_argument("--dataset-csv", type=Path, default=None,
                         help="Evaluate this CSV (IAM columns) instead of IAM validation, e.g. a school_notebooks or GNHK split.")
     parser.add_argument("--dataset-name", type=str, default=None,
@@ -305,8 +313,25 @@ def _complete_configuration(
     return summary
 
 
-def main() -> None:
-    args = parse_args()
+def _check_sealed_split(args: argparse.Namespace) -> None:
+    """The IAM test split is read once, on request, with nothing left to decide."""
+    if args.split != "test":
+        return
+    if not (args.final_test_run or "").strip():
+        raise SystemExit(
+            "--split test reads the sealed IAM test split. It is read once, at the end, only when the "
+            "user asks for it, with the configuration already chosen on validation. Pass "
+            "--final-test-run \"<who asked and why>\" to record that."
+        )
+    if args.limit is not None:
+        raise SystemExit("--limit on the test split would spend the one reading on a partial result.")
+    if args.dataset_csv is not None:
+        raise SystemExit("--split test and --dataset-csv name two different splits; pass only one.")
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    _check_sealed_split(args)
     if args.limit is not None and args.limit < 1:
         raise ValueError("--limit must be positive.")
     if args.progress_every < 1:
@@ -329,7 +354,7 @@ def main() -> None:
     selected_checkpoints, selected_preprocessors, selected_decoders = _selected_names(args, set(checkpoint_paths))
     if args.validate_config:
         print(json.dumps({
-            "split": args.dataset_name or "validation",
+            "split": args.dataset_name or args.split,
             "checkpoints": selected_checkpoints,
             "preprocessors": selected_preprocessors,
             "decoders": selected_decoders,
@@ -347,8 +372,8 @@ def main() -> None:
         # Each derived dataset records its own split discipline in its manifest.
         split_writer_counts = f"not checked here for {split_label}; see its split_manifest.json"
     else:
-        split_path = PROJECT_ROOT / "data" / "processed" / "validation.csv"
-        split_label = "validation"
+        split_path = PROJECT_ROOT / "data" / "processed" / f"{args.split}.csv"
+        split_label = args.split
         split_writer_counts = validate_writer_independent_splits(split_path.parent)
     with split_path.open(newline="", encoding="utf-8") as handle:
         rows = list(csv.DictReader(handle))
@@ -364,6 +389,7 @@ def main() -> None:
         "split": split_label,
         "sample_count": len(rows),
         "is_full_split": args.limit is None,
+        "final_test_run": args.final_test_run,
         "limit": args.limit,
         "sample_signature": _sample_signature(rows),
         "checkpoints": checkpoint_metadata,
