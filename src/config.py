@@ -102,6 +102,24 @@ DOUBTFUL_FIRST_WORD_THRESHOLD = 0.61
 DOUBTFUL_WORD_THRESHOLD = 0.50
 
 
+# B2 auto-correct (src/application/autocorrect.py). Tuned on school_notebooks
+# **val** (451 lines, stage1_v4_20261125, beam4_suppress, WikiText-103 LM):
+# CER 7.87% unchanged, WER 19.55% -> 19.41%, 14 edits of which 4 helpful,
+# 0 harmful, 10 neutral
+# (outputs/evaluation/autocorrect_school_val_v4_20261127/sweep.json).
+# The ceiling is what keeps it safe: only words the recogniser is under 30%
+# sure of are candidates at all. Raising it to 0.40 already costs harmful
+# edits. Retune after any retrain, like the B1 thresholds above.
+AUTOCORRECT_CONFIDENCE_CEILING = 0.30
+AUTOCORRECT_MIN_GAIN = 2.0
+AUTOCORRECT_MAX_EDIT_DISTANCE = 1
+AUTOCORRECT_MIN_LENGTH = 4
+AUTOCORRECT_LEXICON_SIZE = 50_000
+# For real documents, prefer WikiText alone: the IAM-train LM partly recalls
+# IAM passages (IMPROVEMENT_PLAN Phase 3).
+AUTOCORRECT_LM = PROJECT_ROOT / "outputs" / "lm" / "wikitext103_3gram_20261027"
+
+
 # Phase 2 training recipe (docs/IMPROVEMENT_PLAN.md section 4). Training and
 # inference share these through scripts/train.py, IAMTrOCRDataset and the
 # ocr_recipe.json file saved next to every new checkpoint.

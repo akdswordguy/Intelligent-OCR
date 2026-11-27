@@ -270,3 +270,62 @@ class OCRExportTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AutocorrectWiringTests(unittest.TestCase):
+    """recognize_page must pass B2 proposals through without applying them silently."""
+
+    class FakeRecognizer:
+        supports_confidence = True
+
+        def predict_image(self, image):
+            return "the plont is here"
+
+        def predict_with_confidence(self, images):
+            from src.inference.word_confidence import LineConfidence, WordConfidence
+            words = ("the", "plont", "is", "here")
+            text = " ".join(words)
+            cursor = 0
+            entries = []
+            for word in words:
+                start = text.index(word, cursor)
+                entries.append(WordConfidence(word=word, confidence=0.05, mean_confidence=0.05,
+                                              char_span=(start, start + len(word)),
+                                              alternatives=(), doubtful=True))
+                cursor = start + len(word)
+            return [LineConfidence(text=text, sequence_score=-1.0, words=tuple(entries), beam_texts=(text,))
+                    for _ in images]
+
+    class FakeCorrector:
+        def suggest_line(self, line):
+            from src.application.review import Suggestion
+            return {1: Suggestion(proposed="plant", reason="test", source="dictionary")}
+
+    def page(self):
+        from src.application.mvp_pipeline import DocumentPage, LineRegion
+        image = Image.new("RGB", (400, 400), "white")
+        page = DocumentPage(page_number=1, image=image, page_size_points=(400.0, 400.0))
+        page.regions = [LineRegion(bbox=(10, 10, 390, 60))]
+        return page
+
+    def test_without_an_autocorrector_no_word_carries_a_suggestion(self):
+        from src.application.mvp_pipeline import recognize_page
+        page = self.page()
+        recognize_page(page, self.FakeRecognizer())
+        self.assertTrue(all(word.suggestion is None for word in page.review_words))
+
+    def test_a_suggestion_pre_fills_the_word_but_keeps_the_raw_reading(self):
+        from src.application.mvp_pipeline import recognize_page
+        page = self.page()
+        recognize_page(page, self.FakeRecognizer(), autocorrector=self.FakeCorrector())
+        corrected = page.review_words[1]
+        self.assertEqual(corrected.raw, "plont")
+        self.assertEqual(corrected.final, "plant")
+        self.assertTrue(corrected.is_issue)         # the reader still has to accept it
+        self.assertEqual(page.raw_text, "the plont is here")  # raw OCR is untouched
+
+    def test_rejecting_a_suggestion_restores_the_raw_reading(self):
+        from src.application.mvp_pipeline import recognize_page
+        page = self.page()
+        recognize_page(page, self.FakeRecognizer(), autocorrector=self.FakeCorrector())
+        self.assertEqual(page.review_words[1].reject(), "plont")

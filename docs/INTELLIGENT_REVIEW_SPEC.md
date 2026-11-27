@@ -213,6 +213,51 @@ B2 should use the same objects as the rescorer:
 For real user documents, prefer the WikiText LM (or a mixture weighted toward
 it): the IAM-train LM partly recalls IAM passages (see IMPROVEMENT_PLAN Phase 3).
 
+**B2 built and measured (2026-11-27).** `src/application/autocorrect.py`
+(engine), `scripts/evaluate_autocorrect.py` (the raw vs corrected evaluator the
+spec asks for), wired into `recognize_page(..., autocorrector=...)`, which
+turns each proposal into a pending review word: nothing is applied silently.
+
+A word is a candidate only if **all** of these hold - it is not a known word,
+the recogniser is under `AUTOCORRECT_CONFIDENCE_CEILING` sure of it, and it is
+not protected (a number, an acronym, a mid-line capital, or in the user
+dictionary). Candidates are the other beams' readings plus lexicon words within
+one edit, scored in the line's own context with `window_log_prob`.
+
+Measured on **school_notebooks val** (451 lines, `stage1_v4_20261125`,
+`beam4_suppress`, WikiText-103 LM, cache in
+`outputs/evaluation/autocorrect_school_val_v4_20261127`):
+
+| Setting | CER | WER | Edits | Helpful | Harmful | Neutral |
+|---|---|---|---|---|---|---|
+| raw (no autocorrect) | 7.87% | 19.55% | | | | |
+| **ceiling 0.30, distance 1 (default)** | **7.87%** | **19.41%** | 14 | 4 | **0** | 10 |
+| ceiling 0.50, distance 1 | 7.86% | 19.41% | 21 | 6 | 2 | 13 |
+| ceiling 0.90, distance 1 | 7.89% | 19.50% | 24 | 6 | 5 | 13 |
+| ceiling 0.90, distance 2 | 7.95% | 19.53% | 32 | 5 | 5 | 22 |
+
+An edit is **harmful** when applying it on its own raises its line's word
+errors. The default makes **none**, lowers WER by 0.14 points and leaves CER
+unchanged, so B2 meets the spec's bar ("on by default only if it lowers WER
+without raising CER"). It is deliberately timid: 14 edits over 451 lines.
+
+**The first measurement was much worse and the reason is worth keeping.** With
+the defaults first written (ceiling 0.90, distance 2) it made 57 edits, 24 of
+them harmful, and raised both CER and WER. Nearly all of the damage was
+contractions and possessives: the known-word test looked the whole string up,
+but the LM tokenizes `didn't` as `did` + `n't`, so every contraction counted as
+unknown and the speller proposed `didn` for `didn't`, `won` for `won't`,
+`cast` for `can't`. `Autocorrector.is_known` now asks the LM's own tokenizer.
+
+**Name protection** costs nothing on school_notebooks val (same CER and WER,
+three fewer neutral edits): IELTS essays have few proper nouns. It earns its
+place on the user's pages. At edit distance 2 with protection off,
+`Conditions for Xenogamy :-` becomes `Conditions for Monogamy :-`, and `CSE`
+is rewritten; with it on, `aditya`, `kiran`, `swordguy`, `Xenogamy`,
+`Geitonogamy`, `Papaya` and `CSE` all survive. Protection is what makes the
+feature safe to leave on for a reader who writes names the lexicon has never
+seen.
+
 ### B3. Review interface (Tkinter, like Word)
 Replace the plain "Corrected text" box with a review editor:
 - **Three layers:** raw OCR (read-only), suggested text (auto-corrected,

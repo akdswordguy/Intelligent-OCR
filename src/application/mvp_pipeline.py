@@ -279,8 +279,17 @@ def load_document(source_path: str | Path, dpi: int = PDF_RENDER_DPI) -> OCRDocu
     return OCRDocument(source_path=source, pages=pages, is_pdf=suffix == ".pdf")
 
 
-def recognize_page(page: DocumentPage, inference: ImageRecognizer, user_dictionary: Iterable[str] = ()) -> str:
+def recognize_page(
+    page: DocumentPage,
+    inference: ImageRecognizer,
+    user_dictionary: Iterable[str] = (),
+    autocorrector: Any | None = None,
+) -> str:
     """Recognize only user-selected line crops; never guess page segmentation.
+
+    ``autocorrector`` is an optional B2 ``Autocorrector``; with one, each line
+    also gets word-level correction proposals (never applied silently: each
+    becomes a pending review word the user accepts or rejects).
 
     With a recognizer that has ``predict_with_confidence`` (``PresetRecognizer``
     over ``TrOCRInference``), each line also gets B1 word confidences and the
@@ -307,7 +316,10 @@ def recognize_page(page: DocumentPage, inference: ImageRecognizer, user_dictiona
     for index, (region, prediction, line) in enumerate(zip(page.regions, predictions, lines)):
         region.raw_text = prediction
         region.confidence = line
-        page.review_words.extend(build_line_words(index, line, dictionary))
+        # B2 proposes, the reader decides: a suggestion only pre-fills the word
+        # and is shown as a pending issue in the editor.
+        suggestions = autocorrector.suggest_line(line) if (autocorrector is not None and line is not None) else None
+        page.review_words.extend(build_line_words(index, line, dictionary, suggestions))
     page.recognized = True
     page.corrected_text = page.raw_text
     return page.raw_text
