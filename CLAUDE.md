@@ -85,7 +85,7 @@ At the end of each phase, list cleanup candidates with their sizes, then
 Never delete anything under `data/`, or the only copy of a checkpoint that a
 reported result depends on.
 
-## Known state (2026-11-22)
+## Known state (2026-11-27)
 - **App checkpoint: `outputs/checkpoints/stage1_v3_20261121/best_model`**
   (`APP_CHECKPOINT`), epoch 10, peak LR 1e-5. Full validation, `beam4_suppress`:
   CER 3.10%, WER 7.93%, 0% empty (strict 3.23% / 8.33%). Both IAM targets met.
@@ -104,7 +104,32 @@ reported result depends on.
   swordsguy) and their phrasing ("Say my name" is a whole line of the `name`
   page). The filter now keeps 2,414 benchmark-specific words and 20,029
   three-word sequences out of training data.
-- **v4 data mix is ready but not trained.** `src/data/mixture.py` combines IAM
+- **v4 is trained and is not the app checkpoint.**
+  `outputs/checkpoints/stage1_v4_20261125/best_model` (epoch 3, early-stopped
+  after 7). school_notebooks val CER 7.94% / WER 19.64% (v3: 10.08% / 23.85%),
+  but IAM validation CER 4.36% / WER 10.23% (v3: 3.10% / 7.93%), so it failed
+  the real-world gate and the app still loads v3. Real pages unchanged
+  (e2e CER 0.41). `outputs/evaluation/release_20261125/comparison.json`.
+- **bio2's regression is the ground truth, not the model.** v4 transcribes the
+  hand-drawn margin bullets that `bio2.txt` omits, on 8 of 13 lines; stripping
+  them puts its WER below v3's. GNHK train is where it learnt list markers
+  (6.6% of its lines) and capitals (4.6%). Photo augmentation is not implicated:
+  at p=0.5 a clean-trained v3 still reads augmented crops at 3.82% CER
+  (`outputs/evaluation/photo_aug_sensitivity_20261127.json`).
+- **Rescoring does not reach the product goal.** With v4 and the WikiText LM,
+  school_notebooks val WER 19.36% → 19.30% and real pages 71.31% → 69.62%
+  end to end; the 8-beam oracle on school val is 13.97% WER. `src/lm/rescore.py`
+  is the shared scoring rule; `scripts/rescore_nbest.py` now takes any dataset
+  and `scripts/evaluate_realworld.py` takes `--nbest`/`--rescore-lm`.
+- **B2 auto-correct exists and is measured** (`src/application/autocorrect.py`,
+  `scripts/evaluate_autocorrect.py`, thresholds in `src/config.py`). On
+  school_notebooks val: CER unchanged 7.87%, WER 19.55% → 19.41%, 0 harmful
+  edits of 14. Retune the thresholds after any retrain, like B1's.
+- **v5 is prepared but not launched:** `--mix "iam=0.55,gnhk=0.20,school=0.10,synthetic=0.15"`,
+  `--epoch-lines 17000`, `--epochs 8`, `--learning-rate 5e-6`,
+  `--photo-aug-prob 0.35`, `--val-cer-limit 0.034` (new: an epoch above that
+  IAM validation CER can never become best_model). Smoke-tested only.
+- **v4 data mix (2026-11-22).** `src/data/mixture.py` combines IAM
   train (9,350), GNHK train (4,196), school_notebooks train (1,438) and
   synthetic lines; `--mix`, `--epoch-lines`, `--photo-aug-prob` and
   `--init-checkpoint` in `scripts/train.py`. GNHK came from a mirror

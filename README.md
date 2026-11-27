@@ -54,7 +54,7 @@ Target: CER < 10% and WER < 10% on full validation (2,078 lines). Roadmap:
   on IAM validation.** The app loads this checkpoint since 2026-11-22, with
   re-tuned doubtful-word thresholds (first word < 0.61, others < 0.50).
 - **v4 data mix built (2026-11-22)** for real-photo accuracy: IAM 40%, GNHK
-  27%, school_notebooks 8%, synthetic 25% (`src/data/mixture.py`), with
+  23%, school_notebooks 8%, synthetic 29% (`src/data/mixture.py`), with
   photo-realistic augmentation (`src/data/photo_augmentation.py`) and
   handwriting-font synthesis of names, usernames and technical words
   (`src/data/synthetic.py`). Real-photo crops are masked to their own line's
@@ -66,9 +66,32 @@ Target: CER < 10% and WER < 10% on full validation (2,078 lines). Roadmap:
   writing plus a standard margin, and training gained a random crop-margin
   augmentation for the v4 run (`--margin-prob`). Measured on real pages in
   [docs/REAL_WORLD_PLAN.md](docs/REAL_WORLD_PLAN.md) §5.
-- Review app: line detection v3 (phone photos), per-word confidence (B1) and
-  the Word-style review editor (B3). The app now loads the Phase 2 checkpoint
-  with `beam4_suppress` and re-tuned doubtful-word thresholds. Auto-correct (B2) is next.
+- **v4 trained (2026-11-25)**, `outputs/checkpoints/stage1_v4_20261125/best_model`
+  (epoch 3, early-stopped after 7). The mixture works and costs: school_notebooks
+  val CER 10.08% → **7.94%** and WER 23.85% → **19.64%**, but IAM validation CER
+  3.10% → 4.36% and WER 7.93% → 10.23%, so the real-world gate (within 0.3 IAM
+  CER points of v3) failed. Real pages did not move (e2e CER 0.41). **The app
+  still loads v3.**
+- **Rescoring applied to the real benchmarks (2026-11-27).** With v4 and the
+  WikiText LM: school_notebooks val WER 19.36% → 19.30% (nothing; the β-only
+  control matches it), real pages end-to-end WER 71.31% → 69.62%. The 8-beam
+  oracle on school val is 13.97% WER, so rescoring cannot reach the product
+  goal of WER < 10% on neat handwriting — the recogniser has to improve.
+  `src/lm/rescore.py` holds the shared scoring rule.
+- **B2 auto-correct built and measured (2026-11-27)**
+  (`src/application/autocorrect.py`, `scripts/evaluate_autocorrect.py`). On
+  school_notebooks val it leaves CER unchanged at 7.87%, lowers WER 19.55% →
+  19.41%, and makes **0 harmful edits** out of 14. Name protection keeps
+  `Xenogamy`, `CSE`, `aditya` and `swordguy` untouched. Wired into
+  `recognize_page`, where every proposal is a pending review word.
+- **v5 prepared (2026-11-27), not yet trained:** IAM back to 55%, peak LR 5e-6,
+  8 epochs, `--photo-aug-prob 0.35`, and a hard IAM constraint on epoch
+  selection (`--val-cer-limit 0.034`), so no epoch that breaks IAM can be
+  chosen. See [docs/REAL_WORLD_PLAN.md](docs/REAL_WORLD_PLAN.md) §4.
+- Review app: line detection v3 (phone photos), per-word confidence (B1), the
+  Word-style review editor (B3) and the B2 auto-correct engine. The app loads
+  `stage1_v3_20261121` with `beam4_suppress` and re-tuned doubtful-word
+  thresholds.
 
 ## Validate the loader
 
