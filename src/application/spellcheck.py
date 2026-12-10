@@ -164,8 +164,13 @@ class SpellChecker:
         ``before`` and ``after`` are the neighbouring lines' words, so a word
         at the edge of a line is still scored in its sentence's context.
         """
+        # "transpor- / tation": the hyphen protects the first half, and this
+        # protects the second, which is not a word either.
+        continuation = bool(before) and str(before[-1]).rstrip().endswith("-")
         suggestions: dict[int, Suggestion] = {}
         for index, word in enumerate(words):
+            if index == 0 and continuation:
+                continue
             if self.protection(word, index) is not None:
                 continue
             prefix, core, suffix = split_affixes(word)

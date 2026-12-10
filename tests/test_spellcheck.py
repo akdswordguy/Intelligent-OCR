@@ -118,6 +118,11 @@ class SpellCheckerTests(unittest.TestCase):
         self.assertEqual(self.proposals(["the", "lettr-", "is", "here"]), {})
         self.assertIsNotNone(self.checker.protection("lettr-", 1))
 
+    def test_the_second_half_of_a_broken_word_is_left_alone_too(self):
+        """'transpor- / tation': the hyphen marks the break, the next line carries the rest."""
+        page = self.checker.suggest_page([line(["the", "lettr-"]), line(["ter", "is", "here"])])
+        self.assertEqual(page, {})
+
     def test_a_page_is_scored_as_running_text(self):
         """A word at the edge of a line still has the neighbouring line as context."""
         page = self.checker.suggest_page([line(["i", "did", "not", "recieve"]), line(["the", "letter"])])
