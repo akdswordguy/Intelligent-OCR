@@ -417,6 +417,69 @@ three things and nothing else.
 below v4's 19.64%. If no epoch meets the IAM constraint, the mixture - not the
 selection rule - is what has to change next.
 
+### Step 3: the release comparison, the moment v5 finishes (prepared 2026-12-10)
+
+One command, three checkpoints, the same decoder and preprocessing for all of
+them, into a new dated directory. Nothing here is decided on a test split.
+
+```powershell
+.\.venv\Scripts\python.exe scripts\evaluate_release.py `
+  --checkpoint v3=outputs\checkpoints\stage1_v3_20261121\best_model `
+  --checkpoint v4=outputs\checkpoints\stage1_v4_20261125\best_model `
+  --checkpoint v5=outputs\checkpoints\stage1_v5_<date>\best_model `
+  --gt-crops-dir data\derived\user_pages_gt_crops `
+  --output-dir outputs\evaluation\release_<date>
+```
+
+Checked on 2026-12-10 without the GPU: the decoder resolves to
+`beam4_suppress`, both existing checkpoints resolve, the gold-crop directory
+is found and all 7 transcribed pages are picked up (`akd`, `apple`, `bio1`,
+`bio2`, `complex`, `image1`, `name`). Fill in `<date>` and v5's directory; the
+run refuses to overwrite an existing output directory.
+
+`--gt-crops-dir` is what `release_20261125` lacked, which is why its
+`recog_gt` columns were 0. With it, each checkpoint is scored three ways on
+the pages - end to end, on detected crops, and on boxes known to be right -
+so a change in page accuracy can be attributed to detection or to reading.
+
+Cost: about 15 minutes of GPU per checkpoint (2,078 IAM validation lines, 451
+school val lines, 7 pages / 50 lines), so roughly 45 minutes for the three.
+
+It writes `comparison.json` plus a per-checkpoint directory, and prints one
+table. v3 and v4 are already known, so only the v5 row is new:
+
+| | IAM val CER / WER | school val CER / WER | pages e2e CER / WER | gold crops CER / WER |
+|---|---|---|---|---|
+| v3 | 3.10% / 7.93% | 10.08% / 23.85% | 41.05% / 70.46% | 20.55% / 52.74% |
+| v4 | 4.36% / 10.23% | 7.94% / 19.64% | 41.18% / 73.42% | 20.3% / 51.9% |
+| v5 | fill in | fill in | fill in | fill in |
+
+**v5 ships only if** IAM validation CER <= 3.4% and WER < 10% (the constraint
+the run itself enforces for `best_model`) **and** school val WER is below
+v4's 19.64%. If it clears both, `APP_CHECKPOINT` in `src/config.py` moves to
+v5 and the three tuned things move with it, in this order:
+
+```powershell
+# B1: doubtful-word thresholds (the app's yellow). Decode once at the
+# recorded 9% budget, then re-analyse the same words.csv at the product's
+# tighter 3.5% budget (FINAL_APP_SPEC section 4) - the second run is free.
+.\.venv\Scripts\python.exe scripts\tune_word_confidence.py --lines 500 --checkpoint outputs\checkpoints\stage1_v5_<date>\best_model --max-correct-flagged 0.09 --output-dir outputs\evaluation\word_confidence_val500_budget09_stage1_v5_<date>
+.\.venv\Scripts\python.exe scripts\tune_word_confidence.py --words-csv outputs\evaluation\word_confidence_val500_budget09_stage1_v5_<date>\words.csv --max-correct-flagged 0.035 --output-dir outputs\evaluation\word_confidence_val500_budget035_stage1_v5_<date>
+
+# B2: auto-correct thresholds, on school_notebooks val (cache once, sweep freely)
+.\.venv\Scripts\python.exe scripts\evaluate_autocorrect.py --cache --dataset-csv data\derived\school_notebooks_en\lines\val.csv --checkpoint outputs\checkpoints\stage1_v5_<date>\best_model --output-dir outputs\evaluation\autocorrect_school_val_v5_<date>
+.\.venv\Scripts\python.exe scripts\evaluate_autocorrect.py --output-dir outputs\evaluation\autocorrect_school_val_v5_<date> --sweep
+
+# Writer spelling: re-propose on the new OCR output and re-check by hand.
+# The reference run does not change (it never touches a checkpoint).
+.\.venv\Scripts\python.exe scripts\evaluate_spellcheck.py --propose --cache-dir outputs\evaluation\autocorrect_school_val_v5_<date> --output-dir outputs\evaluation\spellcheck_school_val_v5_<date>
+```
+
+The sealed IAM test split is **step 4**, not this one: one run, on the frozen
+configuration, only when the user asks, through
+`evaluate_release.py --final-test-run "<who asked and why>"`.
+
+
 ### Real pages scored on gold line crops (2026-11-27): half the error is segmentation
 
 The user's pages never had ground-truth line crops, so `recog_gt` was always
