@@ -5,11 +5,18 @@ it. Each word occupies a range tagged with its key (``w<line>_<index>``) and
 its line (``line<index>``), so Tk keeps the positions correct while the user
 types anywhere. Typed changes inside a word are recorded as user edits.
 
-Highlights:
-- yellow background: low-confidence word, unchanged (pending);
-- green underline: suggested correction, shown applied (pending; B2);
+Highlights, by *why* the word is marked:
+- yellow background: OCR uncertainty - a low-confidence word, unchanged (B1);
+- green underline: a suggested correction of a misreading, shown applied (B2);
+- purple background: a suspected **writer** misspelling (src.application.spellcheck).
+  It is a tracked change: the exact transcript keeps the word as written, and
+  only the clean copy shows the correction;
 - grey background: word the user changed (picked an alternative or typed);
 - blue outline: the issue currently selected with Next / Previous.
+
+The widget shows one of two views (``EXACT`` or ``CLEAN``); ``set_view``
+switches between them in place, and ``view_text`` returns either one whatever
+is on screen, so a page can be exported as both.
 """
 
 from __future__ import annotations
@@ -20,9 +27,12 @@ from pathlib import Path
 from tkinter import simpledialog, ttk
 
 from src.application.review import (
+    ACCEPTED,
     EDITED,
+    EXACT,
     PENDING,
     REPLACED,
+    VIEWS,
     ReviewWord,
     accept_all,
     add_to_user_dictionary,
@@ -33,12 +43,16 @@ from src.application.review import (
     reject_all,
 )
 
-STYLE_TAGS = ("doubtful", "suggested", "edited")
+STYLE_TAGS = ("doubtful", "suggested", "spelling", "edited")
 
 
 def style_for(word: ReviewWord) -> str | None:
+    """The one highlight a word gets. OCR uncertainty outranks a spelling flag:
+    if we are not sure what the word *says*, how it is spelled comes second."""
     if word.status == PENDING:
         return "suggested" if word.suggestion is not None else "doubtful"
+    if word.spelling is not None and word.spelling_status in (PENDING, ACCEPTED):
+        return "spelling"
     if word.status in (EDITED, REPLACED):
         return "edited"
     return None
@@ -54,12 +68,17 @@ class ReviewEditor(ttk.Frame):
         words: list[ReviewWord],
         *,
         user_dictionary_path: Path,
+        view: str = EXACT,
         on_line_selected: Callable[[int | None], None] = lambda _line: None,
         on_change: Callable[[], None] = lambda: None,
         on_hint: Callable[[str], None] = lambda _text: None,
     ) -> None:
         """``lines``: (raw text, paragraph_before) per line region, in page order."""
         super().__init__(parent)
+        if view not in VIEWS:
+            raise ValueError(f"Unknown view: {view!r}")
+        self.view = view
+        self.lines = list(lines)
         self.words = words
         self.user_dictionary_path = user_dictionary_path
         self.on_line_selected = on_line_selected
@@ -75,6 +94,7 @@ class ReviewEditor(ttk.Frame):
         scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.text.tag_configure("doubtful", background="#fff2a8")
         self.text.tag_configure("suggested", underline=True, foreground="#0b6e2e")
+        self.text.tag_configure("spelling", background="#ead9ff", foreground="#4b2a7b")
         self.text.tag_configure("edited", background="#e3e3e3", foreground="#444444")
         self.text.tag_configure("current", borderwidth=1, relief=tk.SOLID, background="#cfe3ff")
         self.text.tag_configure("line_focus", background="#f4f8ff")
@@ -101,7 +121,7 @@ class ReviewEditor(ttk.Frame):
             if paragraph_before:
                 self.text.insert(tk.END, "\n")
             line_tag = f"line{index}"
-            for segment, word in line_segments(raw, by_line.get(index, [])):
+            for segment, word in line_segments(raw, by_line.get(index, []), self.view):
                 tags: tuple[str, ...] = (line_tag,)
                 if word is not None:
                     style = style_for(word)
@@ -112,7 +132,51 @@ class ReviewEditor(ttk.Frame):
                 self.text.insert(tk.END, " ", (line_tag,))
 
     def get_text(self) -> str:
+        """What is on screen: the text of the current view."""
         return self.text.get("1.0", "end-1c")
+
+    def _offset(self, index: str) -> int:
+        return int(self.text.count("1.0", index, "chars")[0])
+
+    def view_text(self, view: str = EXACT) -> str:
+        """The page in either view, whichever one is on screen.
+
+        Only words whose two readings differ are substituted, so everything
+        the user typed anywhere else in the text is carried over untouched.
+        """
+        if view not in VIEWS:
+            raise ValueError(f"Unknown view: {view!r}")
+        text = self.get_text()
+        if view == self.view:
+            return text
+        pieces, cursor = [], 0
+        spans = []
+        for word in self.words:
+            if word.exact == word.clean:
+                continue
+            span = self._range(word)
+            if span is not None:
+                spans.append((self._offset(span[0]), self._offset(span[1]), word.reading(view)))
+        for start, end, reading in sorted(spans):
+            if start < cursor:
+                continue
+            pieces.append(text[cursor:start])
+            pieces.append(reading)
+            cursor = end
+        pieces.append(text[cursor:])
+        return "".join(pieces)
+
+    def set_view(self, view: str) -> None:
+        """Switch between the exact transcript and the clean copy, in place."""
+        if view not in VIEWS:
+            raise ValueError(f"Unknown view: {view!r}")
+        if view == self.view:
+            return
+        self.view = view
+        for word in self.words:
+            if word.exact != word.clean:
+                self.apply(word)
+        self.select(self.current)
 
     def _range(self, word: ReviewWord) -> tuple[str, str] | None:
         ranges = self.text.tag_ranges(word.key)
@@ -124,10 +188,11 @@ class ReviewEditor(ttk.Frame):
         if span is None:
             return  # the user deleted the whole word; nothing to anchor to
         start, end = span
-        if self.text.get(start, end) != word.final and word.final:
+        reading = word.reading(self.view)
+        if self.text.get(start, end) != reading and reading:
             line_tag = next(tag for tag in self.text.tag_names(start) if tag.startswith("line"))
             self.text.delete(start, end)
-            self.text.insert(start, word.final, (line_tag, word.key))
+            self.text.insert(start, reading, (line_tag, word.key))
             span = self._range(word)
             if span is None:
                 return
@@ -146,7 +211,7 @@ class ReviewEditor(ttk.Frame):
         for word in self.words:
             span = self._range(word)
             current = self.text.get(*span) if span else ""
-            if current != word.final:
+            if current != word.reading(self.view):
                 word.edit(current)
                 if span:
                     for tag in STYLE_TAGS:
@@ -193,7 +258,7 @@ class ReviewEditor(ttk.Frame):
             self.text.see(span[0])
             self.text.mark_set("insert", span[0])
         self.on_line_selected(word.line)
-        self.on_hint(f"'{word.final}': {describe(word)}")
+        self.on_hint(f"'{word.reading(self.view)}': {describe(word)}")
 
     def step_issue(self, step: int) -> ReviewWord | None:
         word = next_issue(self.words, self.current, step)
@@ -223,7 +288,7 @@ class ReviewEditor(ttk.Frame):
     def _on_motion(self, event: tk.Event) -> None:
         word = self.word_at(f"@{event.x},{event.y}")
         if word is not None and style_for(word):
-            self.on_hint(f"'{word.final}': {describe(word)}  (click for options)")
+            self.on_hint(f"'{word.reading(self.view)}': {describe(word)}  (click for options)")
 
     def _on_click(self, event: tk.Event) -> None:
         self._sync_line()
@@ -252,6 +317,14 @@ class ReviewEditor(ttk.Frame):
             menu.add_separator()
         if word.suggestion is not None and word.status == PENDING:
             menu.add_command(label=f"Accept '{word.suggestion.proposed}'", command=lambda: self._decide(word, word.accept))
+        if word.spelling is not None:
+            # A tracked change: accepting it changes the clean copy only.
+            if word.spelling_status != ACCEPTED:
+                menu.add_command(label=f"Spelling: use '{word.spelling.proposed}' in the clean copy",
+                                 command=lambda: self._decide(word, word.accept_spelling))
+            if word.spelling_status == PENDING or word.spelling_status == ACCEPTED:
+                menu.add_command(label=f"Spelling: keep '{word.exact}' as written",
+                                 command=lambda: self._decide(word, word.reject_spelling))
         menu.add_command(label=f"Keep original '{word.raw}'", command=lambda: self._decide(word, word.keep_original))
         menu.add_command(label="Edit…", command=lambda: self._edit(word))
         menu.add_command(label="Add to dictionary", command=lambda: self._add_to_dictionary(word))
@@ -276,12 +349,21 @@ class ReviewEditor(ttk.Frame):
             self._decide(word, word.edit, value.strip())
 
     def _add_to_dictionary(self, word: ReviewWord) -> None:
-        add_to_user_dictionary(self.user_dictionary_path, word.final)
-        # The same word elsewhere on the page is no longer doubtful either.
+        spelled = word.exact
+        add_to_user_dictionary(self.user_dictionary_path, spelled)
+        # The same word elsewhere on the page is no longer doubtful or
+        # misspelled either: the dictionary is the user saying it is a word.
         for other in self.words:
-            if other.is_issue and other.suggestion is None and other.final == word.final:
+            if other.exact != spelled:
+                continue
+            if other.spelling_pending:
+                other.reject_spelling()
+                self.apply(other)
+            if other is not word and other.is_issue and other.suggestion is None:
                 other.keep_original()
                 self.apply(other)
-        if word.is_issue:
+        if word.status == PENDING:
             self._decide(word, word.keep_original)
-        self.on_hint(f"Added '{word.final}' to the user dictionary; it will not be flagged again.")
+        else:
+            self.apply(word)
+        self.on_hint(f"Added '{spelled}' to the user dictionary; it will not be flagged again.")

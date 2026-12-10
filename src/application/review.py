@@ -8,8 +8,20 @@ edit the editor reports).
 Issues are words that still need the user's attention:
 - ``doubtful``: low B1 confidence (calibrated thresholds in ``src.config``),
   left unchanged and highlighted yellow;
-- ``suggestion``: a proposed replacement (B2 auto-correct, not built yet). It is
-  shown applied and highlighted green until accepted or rejected.
+- ``suggestion``: a proposed replacement where the recogniser was unsure (B2
+  auto-correct). It is shown applied and highlighted green until accepted or
+  rejected;
+- ``spelling``: a suspected *writer* misspelling, from the pass in
+  ``src.application.spellcheck``. It is a tracked change, not an edit: the
+  word keeps its exact reading and the proposal only shows in the clean copy,
+  in its own colour, until the user accepts or rejects it.
+
+Hence two readings per word, and two texts per page:
+
+- the **exact transcript** (``ReviewWord.exact``) is what is on the paper, the
+  writer's own spelling included, plus the user's own decisions;
+- the **clean copy** (``ReviewWord.clean``) is that text with the spelling
+  corrections the user has not rejected.
 """
 
 from __future__ import annotations
@@ -32,6 +44,11 @@ IGNORED = "ignored"  # user dismissed the flag without checking
 
 RESOLVED = {KEPT, ACCEPTED, REJECTED, REPLACED, EDITED, IGNORED}
 
+# The two renderings of a page. EXACT never contains an automatic correction.
+EXACT = "exact"
+CLEAN = "clean"
+VIEWS = (EXACT, CLEAN)
+
 
 @dataclass(frozen=True)
 class Suggestion:
@@ -50,6 +67,8 @@ class ReviewWord:
     doubtful: bool = False
     suggestion: Suggestion | None = None
     char_span: tuple[int, int] = (0, 0)  # [start, end) in the raw line text
+    spelling: Suggestion | None = None  # suspected writer misspelling (tracked change)
+    spelling_status: str = NO_ISSUE
     final: str = ""
     status: str = NO_ISSUE
     history: list[str] = field(default_factory=list)  # decisions in order, for the audit trail
@@ -59,6 +78,8 @@ class ReviewWord:
             self.final = self.suggestion.proposed if self.suggestion else self.raw
         if self.status == NO_ISSUE and (self.doubtful or self.suggestion):
             self.status = PENDING
+        if self.spelling is not None and self.spelling_status == NO_ISSUE:
+            self.spelling_status = PENDING
 
     @property
     def key(self) -> str:
@@ -66,7 +87,28 @@ class ReviewWord:
 
     @property
     def is_issue(self) -> bool:
-        return self.status == PENDING
+        return self.status == PENDING or self.spelling_pending
+
+    @property
+    def spelling_pending(self) -> bool:
+        return self.spelling is not None and self.spelling_status == PENDING
+
+    @property
+    def exact(self) -> str:
+        """What the writer wrote, as decided: a spelling fix never changes it."""
+        return self.final
+
+    @property
+    def clean(self) -> str:
+        """The clean-copy reading: the spelling fix unless the user rejected it."""
+        if self.spelling is not None and self.spelling_status in (PENDING, ACCEPTED):
+            return self.spelling.proposed
+        return self.final
+
+    def reading(self, view: str = EXACT) -> str:
+        if view not in VIEWS:
+            raise ValueError(f"Unknown view: {view!r}")
+        return self.clean if view == CLEAN else self.exact
 
     @property
     def choices(self) -> list[str]:
@@ -81,9 +123,15 @@ class ReviewWord:
         return options
 
     def _set(self, final: str, status: str) -> None:
+        changed = final != self.final
         self.final = final
         self.status = status
         self.history.append(status)
+        # A spelling proposal was made for the old reading; once the reading
+        # changes it no longer applies, so it is dropped rather than carried over.
+        if changed and self.spelling_pending:
+            self.spelling_status = REJECTED
+            self.history.append("spelling_dropped")
 
     # Each decision returns the new final reading so the editor can update its text.
     def keep_original(self) -> str:
@@ -116,7 +164,25 @@ class ReviewWord:
 
     def ignore(self) -> str:
         self._set(self.final, IGNORED)
+        if self.spelling_pending:
+            self.reject_spelling()
         return self.final
+
+    # Spelling decisions are separate: they change the clean copy, never the
+    # exact transcript, and never the word's OCR status.
+    def accept_spelling(self) -> str:
+        if self.spelling is None:
+            return self.clean
+        self.spelling_status = ACCEPTED
+        self.history.append("spelling_accepted")
+        return self.clean
+
+    def reject_spelling(self) -> str:
+        if self.spelling is None:
+            return self.clean
+        self.spelling_status = REJECTED
+        self.history.append("spelling_rejected")
+        return self.clean
 
     def to_record(self) -> dict[str, object]:
         return {
@@ -130,6 +196,12 @@ class ReviewWord:
             "suggestion": None if self.suggestion is None else {
                 "proposed": self.suggestion.proposed, "reason": self.suggestion.reason, "source": self.suggestion.source,
             },
+            "spelling": None if self.spelling is None else {
+                "proposed": self.spelling.proposed, "reason": self.spelling.reason, "source": self.spelling.source,
+                "decision": self.spelling_status,
+            },
+            "exact": self.exact,
+            "clean": self.clean,
             "decision": self.status,
             "history": list(self.history),
         }
@@ -140,8 +212,12 @@ def build_line_words(
     line: LineConfidence | None,
     user_dictionary: Iterable[str] = (),
     suggestions: dict[int, Suggestion] | None = None,
+    spellings: dict[int, Suggestion] | None = None,
 ) -> list[ReviewWord]:
-    """Review words for one recognized line. ``suggestions`` maps word index to a proposal (B2).
+    """Review words for one recognized line.
+
+    ``suggestions`` maps a word index to a B2 proposal (OCR uncertainty),
+    ``spellings`` to a writer-spelling proposal (tracked change).
 
     Words in the user dictionary are never flagged as doubtful. Words whose
     character span could not be located in the line text are skipped, since the
@@ -152,6 +228,7 @@ def build_line_words(
     protected = {word.lower() for word in user_dictionary}
     flags = low_confidence_flags(line)
     suggestions = suggestions or {}
+    spellings = spellings or {}
     words: list[ReviewWord] = []
     for index, (word, flagged) in enumerate(zip(line.words, flags)):
         start, end = word.char_span
@@ -165,15 +242,19 @@ def build_line_words(
             alternatives=word.alternatives,
             doubtful=flagged and word.word.lower().strip(".,;:!?\"'()") not in protected and word.word.lower() not in protected,
             suggestion=suggestions.get(index),
+            # A word B2 already rewrites is not also questioned for spelling:
+            # the proposal was made for a reading that is no longer shown.
+            spelling=None if index in suggestions else spellings.get(index),
             char_span=word.char_span,
         ))
     return words
 
 
-def line_segments(text: str, words: Sequence[ReviewWord]) -> list[tuple[str, ReviewWord | None]]:
+def line_segments(text: str, words: Sequence[ReviewWord], view: str = EXACT) -> list[tuple[str, ReviewWord | None]]:
     """Split a raw line into (text, word) runs: words carry their ReviewWord, gaps carry None.
 
-    Word runs hold the word's current ``final`` reading, so a suggestion is shown applied.
+    Word runs hold the word's reading in ``view``: the exact transcript by
+    default, or the clean copy with the spelling corrections applied.
     """
     segments: list[tuple[str, ReviewWord | None]] = []
     cursor = 0
@@ -183,7 +264,7 @@ def line_segments(text: str, words: Sequence[ReviewWord]) -> list[tuple[str, Rev
             continue
         if start > cursor:
             segments.append((text[cursor:start], None))
-        segments.append((word.final, word))
+        segments.append((word.reading(view), word))
         cursor = end
     if cursor < len(text):
         segments.append((text[cursor:], None))
@@ -209,45 +290,67 @@ def next_issue(words: Sequence[ReviewWord], current: ReviewWord | None, step: in
 
 
 def accept_all(words: Iterable[ReviewWord]) -> list[ReviewWord]:
-    """Accept every pending suggestion and keep every remaining doubtful word as read. Returns changed words."""
+    """Accept every pending suggestion and spelling fix, and keep every remaining doubtful word as read."""
     changed = []
     for word in words:
-        if word.is_issue:
+        if not word.is_issue:
+            continue
+        if word.spelling_pending:
+            word.accept_spelling()
+        if word.status == PENDING:
             word.accept()
-            changed.append(word)
+        changed.append(word)
     return changed
 
 
 def reject_all(words: Iterable[ReviewWord]) -> list[ReviewWord]:
-    """Reject every pending suggestion (restoring the raw reading). Doubtful words stay flagged."""
+    """Reject every pending suggestion and spelling fix (restoring the raw reading). Doubtful words stay flagged."""
     changed = []
     for word in words:
-        if word.is_issue and word.suggestion is not None:
+        if not word.is_issue:
+            continue
+        touched = False
+        if word.spelling_pending:
+            word.reject_spelling()
+            touched = True
+        if word.status == PENDING and word.suggestion is not None:
             word.reject()
+            touched = True
+        if touched:
             changed.append(word)
     return changed
 
 
-def issue_counts(words: Iterable[ReviewWord]) -> tuple[int, int]:
-    """(pending suggestions, pending doubtful words without a suggestion)."""
-    suggestions = doubtful = 0
+def issue_counts(words: Iterable[ReviewWord]) -> tuple[int, int, int]:
+    """(pending suggestions, pending doubtful words without a suggestion, pending spelling fixes)."""
+    suggestions = doubtful = spelling = 0
     for word in words:
-        if word.is_issue:
+        if word.spelling_pending:
+            spelling += 1
+        if word.status == PENDING:
             if word.suggestion is not None:
                 suggestions += 1
             else:
                 doubtful += 1
-    return suggestions, doubtful
+    return suggestions, doubtful, spelling
 
 
 def issue_summary(words: Iterable[ReviewWord]) -> str:
-    suggestions, doubtful = issue_counts(words)
-    return f"{suggestions} suggestion{'s' if suggestions != 1 else ''}, {doubtful} doubtful word{'s' if doubtful != 1 else ''}"
+    suggestions, doubtful, spelling = issue_counts(words)
+    summary = (f"{suggestions} suggestion{'s' if suggestions != 1 else ''}, "
+               f"{doubtful} doubtful word{'s' if doubtful != 1 else ''}")
+    # The spelling pass is silent when it has nothing to say.
+    if spelling:
+        summary += f", {spelling} spelling fix{'es' if spelling != 1 else ''}"
+    return summary
 
 
 def describe(word: ReviewWord) -> str:
     """Short explanation shown in the menu header and the status bar."""
     parts = []
+    if word.spelling is not None:
+        verdict = {PENDING: "suggested", ACCEPTED: "accepted", REJECTED: "rejected"}.get(word.spelling_status, word.spelling_status)
+        parts.append(f"spelling: '{word.exact}' -> '{word.spelling.proposed}' ({verdict}; clean copy only)")
     if word.suggestion is not None:
         parts.append(f"was '{word.raw}', changed because {word.suggestion.reason}")
     if word.confidence is not None:
@@ -257,6 +360,35 @@ def describe(word: ReviewWord) -> str:
     if word.status not in (PENDING, NO_ISSUE):
         parts.append(word.status)
     return "; ".join(parts) or "no issue"
+
+
+def rendered_text(lines: Sequence[tuple[str, bool]], words: Sequence[ReviewWord], view: str = EXACT) -> str:
+    """One page's text in ``view``: raw line texts with every review word's reading substituted.
+
+    ``lines`` is (raw text, paragraph_before) per line region, in page order,
+    as the editor is given it; a paragraph break adds a blank line.
+    """
+    by_line: dict[int, list[ReviewWord]] = {}
+    for word in words:
+        by_line.setdefault(word.line, []).append(word)
+    rendered: list[str] = []
+    for index, (raw, paragraph_before) in enumerate(lines):
+        if paragraph_before and index:
+            rendered.append("")
+        rendered.append("".join(segment for segment, _ in line_segments(raw, by_line.get(index, []), view)))
+    return "\n".join(rendered)
+
+
+def spelling_changes(words: Iterable[ReviewWord]) -> list[dict[str, object]]:
+    """Every tracked spelling change on a page, for the export record."""
+    return [
+        {
+            "line": word.line, "word": word.index, "exact": word.exact,
+            "clean": word.spelling.proposed, "reason": word.spelling.reason,
+            "decision": word.spelling_status, "applied": word.clean != word.exact,
+        }
+        for word in words if word.spelling is not None
+    ]
 
 
 def load_user_dictionary(path: Path) -> set[str]:

@@ -18,7 +18,7 @@ import pymupdf
 from PIL import Image, ImageFilter, ImageOps
 from src.config import TRAINING_PREPROCESSING
 from src.data.preprocessing import prepare_line_image
-from src.application.review import ReviewWord, build_line_words
+from src.application.review import CLEAN, ReviewWord, build_line_words, rendered_text, spelling_changes
 from src.inference.word_confidence import LineConfidence
 from src.inference.line_detection import LineDetection, detect_text_lines, needs_straightening, pad_to_line_aspect, trim_box_to_ink
 from src.inference.page_geometry import Rectification, rectify_page
@@ -90,7 +90,8 @@ class DocumentPage:
     page_size_points: tuple[float, float]
     regions: list[LineRegion] = field(default_factory=list)
     recognized: bool = False
-    corrected_text: str = ""
+    corrected_text: str = ""  # the exact transcript: raw OCR plus the user's own decisions
+    clean_text: str = ""  # the same text with the accepted spelling corrections
     review_words: list[ReviewWord] = field(default_factory=list)  # B3 word-level decisions
 
     @property
@@ -99,6 +100,11 @@ class DocumentPage:
             ("\n" if region.paragraph_before else "") + region.raw_text
             for region in self.regions
         )
+
+    @property
+    def editor_lines(self) -> list[tuple[str, bool]]:
+        """(raw text, paragraph_before) per line region: what the review editor is built from."""
+        return [(region.raw_text, region.paragraph_before) for region in self.regions]
 
 
 @dataclass
@@ -284,12 +290,18 @@ def recognize_page(
     inference: ImageRecognizer,
     user_dictionary: Iterable[str] = (),
     autocorrector: Any | None = None,
+    spellchecker: Any | None = None,
 ) -> str:
     """Recognize only user-selected line crops; never guess page segmentation.
 
     ``autocorrector`` is an optional B2 ``Autocorrector``; with one, each line
     also gets word-level correction proposals (never applied silently: each
     becomes a pending review word the user accepts or rejects).
+
+    ``spellchecker`` is an optional ``SpellChecker`` (writer spelling). It runs
+    over every word, whatever the OCR confidence, and its proposals are tracked
+    changes: the page's exact transcript keeps the writer's spelling and only
+    ``clean_text`` shows the corrections.
 
     With a recognizer that has ``predict_with_confidence`` (``PresetRecognizer``
     over ``TrOCRInference``), each line also gets B1 word confidences and the
@@ -319,9 +331,11 @@ def recognize_page(
         # B2 proposes, the reader decides: a suggestion only pre-fills the word
         # and is shown as a pending issue in the editor.
         suggestions = autocorrector.suggest_line(line) if (autocorrector is not None and line is not None) else None
-        page.review_words.extend(build_line_words(index, line, dictionary, suggestions))
+        spellings = spellchecker.suggest_line(line) if (spellchecker is not None and line is not None) else None
+        page.review_words.extend(build_line_words(index, line, dictionary, suggestions, spellings))
     page.recognized = True
     page.corrected_text = page.raw_text
+    page.clean_text = rendered_text(page.editor_lines, page.review_words, CLEAN)
     return page.raw_text
 
 
@@ -356,6 +370,11 @@ def _page_text(document: OCRDocument, corrected: bool) -> list[str]:
         page.corrected_text if corrected else page.raw_text
         for page in document.pages
     ]
+
+
+def _clean_page_text(document: OCRDocument) -> list[str]:
+    """The clean copy of each page, falling back to the exact transcript when nothing was corrected."""
+    return [page.clean_text or page.corrected_text for page in document.pages]
 
 
 def _proposed_changes(raw_text: str, corrected_text: str) -> list[dict[str, object]]:
@@ -508,9 +527,15 @@ def export_document(document: OCRDocument, output_parent: str | Path) -> Path:
 
     raw_pages = _page_text(document, corrected=False)
     corrected_pages = _page_text(document, corrected=True)
+    clean_pages = _clean_page_text(document)
     review = {
         "source": document.source_path.name,
-        "correction_policy": "No automatic corrections are applied. Raw OCR is preserved; corrected text contains only user edits and review decisions.",
+        "correction_policy": "No automatic corrections are applied to the transcript. Raw OCR is preserved; the corrected (exact) text contains only user edits and review decisions. Suspected writer misspellings are tracked changes: they appear in the clean copy alone, and only where the user did not reject them.",
+        "outputs": {
+            "raw.txt": "raw OCR, unchanged",
+            "corrected.txt": "exact transcript: raw OCR plus the user's own decisions, the writer's spelling kept",
+            "clean.txt": "clean copy: the exact transcript with the accepted spelling corrections applied",
+        },
         "ocr_instructions": document.ocr_instructions,
         "ocr_instructions_note": "Stored as user preferences only; not passed to TrOCR and does not alter preprocessing or recognition.",
         "uncertainty_notation": "[[?text?]]",
@@ -519,6 +544,8 @@ def export_document(document: OCRDocument, output_parent: str | Path) -> Path:
                 "page_number": page.page_number,
                 "raw_text": raw_text,
                 "corrected_text": corrected_text,
+                "clean_text": clean_text,
+                "spelling_changes": spelling_changes(page.review_words),
                 "proposed_changes": _proposed_changes(raw_text, corrected_text),
                 "uncertain_spans": UNCERTAINTY_PATTERN.findall(corrected_text),
                 "word_review": [word.to_record() for word in page.review_words],
@@ -541,7 +568,7 @@ def export_document(document: OCRDocument, output_parent: str | Path) -> Path:
                     for region in page.regions
                 ],
             }
-            for page, raw_text, corrected_text in zip(document.pages, raw_pages, corrected_pages)
+            for page, raw_text, corrected_text, clean_text in zip(document.pages, raw_pages, corrected_pages, clean_pages)
         ],
     }
 
@@ -553,7 +580,13 @@ def export_document(document: OCRDocument, output_parent: str | Path) -> Path:
         (staging_dir / f"{document.source_path.stem}.corrected.txt").write_text(
             "\n\n".join(corrected_pages), encoding="utf-8"
         )
+        # Two readable transcripts: the exact one and the clean copy. They are
+        # identical unless the user accepted a spelling correction.
+        (staging_dir / f"{document.source_path.stem}.clean.txt").write_text(
+            "\n\n".join(clean_pages), encoding="utf-8"
+        )
         _write_docx(staging_dir / f"{document.source_path.stem}.docx", corrected_pages)
+        _write_docx(staging_dir / f"{document.source_path.stem}.clean.docx", clean_pages)
         _write_searchable_pdf(staging_dir / f"{document.source_path.stem}.searchable.pdf", document)
         (staging_dir / f"{document.source_path.stem}.review.json").write_text(
             json.dumps(review, ensure_ascii=False, indent=2) + "\n",

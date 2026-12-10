@@ -29,9 +29,10 @@ from src.application.mvp_pipeline import (
     suspicion_flags,
     trim_region_box,
 )
-from src.application.review import issue_summary, line_segments, load_user_dictionary
+from src.application.review import CLEAN, EXACT, issue_summary, line_segments, load_user_dictionary
 from src.application.review_editor import ReviewEditor
-from src.config import APP_CHECKPOINT, APP_DECODER_CHOICES, APP_DEFAULT_DECODER, DECODERS
+from src.application.spellcheck import SpellChecker
+from src.config import APP_CHECKPOINT, APP_DECODER_CHOICES, APP_DEFAULT_DECODER, DECODERS, SPELLCHECK_LM
 from src.inference.trocr_inference import TrOCRInference
 
 
@@ -73,6 +74,9 @@ class OCRReviewApp:
         self.selected_region_index: int | None = None
         self.editors: dict[int, ReviewEditor] = {}  # one review editor per recognized page
         self.user_dictionary_path = USER_DICTIONARY_PATH
+        self.spellchecker: SpellChecker | None = None  # built on first recognition, if the LM is there
+        self.spellcheck_enabled = tk.BooleanVar(value=True)
+        self.clean_view = tk.BooleanVar(value=False)
         self.raw_view = tk.StringVar(value="raw")
         self.crop_photo: ImageTk.PhotoImage | None = None
 
@@ -190,13 +194,17 @@ class OCRReviewApp:
         ttk.Button(review_toolbar, text="Next issue >", command=lambda: self._step_issue(1)).pack(side=tk.LEFT, padx=(4, 0))
         ttk.Button(review_toolbar, text="Accept all", command=self._accept_all).pack(side=tk.LEFT, padx=(12, 0))
         ttk.Button(review_toolbar, text="Reject all", command=self._reject_all).pack(side=tk.LEFT, padx=(4, 0))
+        ttk.Checkbutton(review_toolbar, text="Clean copy", variable=self.clean_view,
+                        command=self._toggle_view).pack(side=tk.LEFT, padx=(12, 0))
         self.issue_counter = tk.StringVar(value="")
         ttk.Label(review_toolbar, textvariable=self.issue_counter).pack(side=tk.RIGHT)
 
         ttk.Label(
             text_frame,
-            text="Final text. Yellow = doubtful, green underline = suggestion, grey = your change. "
-            "Click a highlight (right-click any word) for options; F8 / Shift+F8 = next / previous issue.",
+            text="Final text. Yellow = OCR unsure, green underline = misreading fix, "
+            "purple = suspected writer spelling, grey = your change. 'Clean copy' shows the spelling fixes "
+            "applied; unticked you see the exact transcript. Click a highlight (right-click any word) for "
+            "options; F8 / Shift+F8 = next / previous issue.",
             wraplength=470,
         ).pack(anchor=tk.W)
         self.editor_area = ttk.Frame(text_frame)
@@ -244,7 +252,9 @@ class OCRReviewApp:
         page = self._current_page
         editor = self.editors.get(self.current_index)
         if page is not None and page.recognized and editor is not None:
-            page.corrected_text = editor.get_text()
+            # Both transcripts, whichever view is on screen.
+            page.corrected_text = editor.view_text(EXACT)
+            page.clean_text = editor.view_text(CLEAN)
 
     def _show_page(self) -> None:
         self._save_editor_state()
@@ -273,9 +283,10 @@ class OCRReviewApp:
         if editor is None:
             editor = ReviewEditor(
                 self.editor_area,
-                [(region.raw_text, region.paragraph_before) for region in page.regions],
+                page.editor_lines,
                 page.review_words,
                 user_dictionary_path=self.user_dictionary_path,
+                view=CLEAN if self.clean_view.get() else EXACT,
                 on_line_selected=self._select_line,
                 on_change=self._on_review_change,
                 on_hint=self.review_hint.set,
@@ -283,6 +294,34 @@ class OCRReviewApp:
             self.editors[self.current_index] = editor
         editor.pack(fill=tk.BOTH, expand=True)
         self._on_review_change()
+
+    def _toggle_view(self) -> None:
+        """Switch every open page between the exact transcript and the clean copy."""
+        view = CLEAN if self.clean_view.get() else EXACT
+        for editor in self.editors.values():
+            editor.set_view(view)
+        self.review_hint.set(
+            "Clean copy: accepted and pending spelling fixes are applied. The exact transcript keeps the writer's spelling; both are exported."
+            if view == CLEAN else
+            "Exact transcript: every word as written, spelling mistakes included. Tick 'Clean copy' to see the spelling fixes."
+        )
+        self._on_review_change()
+
+    def _spellchecker(self) -> SpellChecker | None:
+        """The writer-spelling pass, built once. Without its LM the app simply runs without it."""
+        if not self.spellcheck_enabled.get():
+            return None
+        if self.spellchecker is None:
+            if not (SPELLCHECK_LM / "meta.json").is_file():
+                self.spellcheck_enabled.set(False)
+                self.review_hint.set(f"No language model at {SPELLCHECK_LM}; spelling check is off.")
+                return None
+            from src.lm.ngram import NGramLM
+
+            self.spellchecker = SpellChecker(NGramLM(SPELLCHECK_LM))
+        # Words added to the dictionary since the last page are protected too.
+        self.spellchecker.user_dictionary = {word.lower() for word in load_user_dictionary(self.user_dictionary_path)}
+        return self.spellchecker
 
     def _current_editor(self) -> ReviewEditor | None:
         page = self._current_page
@@ -383,7 +422,7 @@ class OCRReviewApp:
             )
             lines.append(("\n" if region.paragraph_before else "") + text)
         has_suggestions = any(word.suggestion for word in page.review_words)
-        note = "" if has_suggestions else "[No automatic suggestions yet: the auto-correct engine (B2) is not built, so this equals the raw OCR.]\n\n"
+        note = "" if has_suggestions else "[No misreading suggestions on this page: B2 only proposes a word the recogniser was unsure of, so this equals the raw OCR. Suspected writer misspellings are shown in the editor instead, in purple.]\n\n"
         return note + "\n".join(lines)
 
     def _render_page(self) -> None:
@@ -637,6 +676,7 @@ class OCRReviewApp:
     def _reset_page(self, page: DocumentPage) -> None:
         page.recognized = False
         page.corrected_text = ""
+        page.clean_text = ""
         page.review_words = []
         editor = self.editors.pop(self.current_index, None)
         if editor is not None:
@@ -759,7 +799,8 @@ class OCRReviewApp:
         self.root.update_idletasks()
         start = time.perf_counter()
         try:
-            recognize_page(page, self._recognizer(), load_user_dictionary(self.user_dictionary_path))
+            recognize_page(page, self._recognizer(), load_user_dictionary(self.user_dictionary_path),
+                           spellchecker=self._spellchecker())
         except (ImportError, OSError, RuntimeError, ValueError) as error:
             messagebox.showerror("OCR failed", str(error))
             return
@@ -888,7 +929,12 @@ class OCRReviewApp:
         except (OSError, RuntimeError, ValueError) as error:
             messagebox.showerror("Export failed", str(error))
             return
-        messagebox.showinfo("Export complete", f"Files saved to:\n{output_dir}")
+        messagebox.showinfo(
+            "Export complete",
+            f"Files saved to:\n{output_dir}\n\n"
+            "'.corrected.txt' / '.docx' are the exact transcript; "
+            "'.clean.txt' / '.clean.docx' are the clean copy with the accepted spelling fixes.",
+        )
 
     def _update_status(self) -> None:
         page = self._current_page

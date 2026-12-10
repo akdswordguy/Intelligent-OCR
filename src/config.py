@@ -120,6 +120,24 @@ AUTOCORRECT_LEXICON_SIZE = 50_000
 AUTOCORRECT_LM = PROJECT_ROOT / "outputs" / "lm" / "wikitext103_3gram_20261027"
 
 
+# Writer-spelling pass (src/application/spellcheck.py). A separate pass from
+# B2: it reads the final text with no OCR gate at all, so a word the model read
+# confidently and correctly ("recieve") is still questioned. Its dictionary is
+# the top-N frequency lexicon, not the LM vocabulary, because WikiText-103
+# itself contains "teh", "wich" and "untill".
+#
+# It cannot be tuned on CER/WER: the benchmark transcripts keep the writers'
+# own mistakes, so fixing one *raises* WER. Measured instead by
+# scripts/evaluate_spellcheck.py as spelling errors fixed vs correct words
+# wrongly changed, on a hand-checked sample. See docs/IMPROVEMENT_PLAN.md.
+SPELLCHECK_MIN_GAIN = 3.0
+SPELLCHECK_MAX_EDIT_DISTANCE = 1
+SPELLCHECK_MIN_LENGTH = 4
+SPELLCHECK_LEXICON_SIZE = AUTOCORRECT_LEXICON_SIZE
+# The same LM as B2; the spelling pass loads it lazily in the review app.
+SPELLCHECK_LM = AUTOCORRECT_LM
+
+
 # Phase 2 training recipe (docs/IMPROVEMENT_PLAN.md section 4). Training and
 # inference share these through scripts/train.py, IAMTrOCRDataset and the
 # ocr_recipe.json file saved next to every new checkpoint.

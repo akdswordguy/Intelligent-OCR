@@ -29,6 +29,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, replace
 
+# bounded_edit_distance is re-exported: it used to live here, and callers import it from here.
+from src.application.lexicon import Lexicon, bounded_edit_distance  # noqa: F401
 from src.application.review import Suggestion
 from src.config import (
     AUTOCORRECT_CONFIDENCE_CEILING, AUTOCORRECT_LEXICON_SIZE, AUTOCORRECT_MAX_EDIT_DISTANCE,
@@ -86,45 +88,20 @@ def match_case(original: str, replacement: str) -> str:
     return replacement
 
 
-def bounded_edit_distance(a: str, b: str, limit: int) -> int:
-    """Levenshtein distance, giving up (returning ``limit + 1``) once it exceeds ``limit``."""
-    if abs(len(a) - len(b)) > limit:
-        return limit + 1
-    previous = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        current = [i]
-        for j, cb in enumerate(b, 1):
-            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (ca != cb)))
-        if min(current) > limit:
-            return limit + 1
-        previous = current
-    return previous[-1]
-
-
 class Autocorrector:
     """Proposes corrections for one line at a time. Build it once: the lexicon is sorted up front."""
 
-    def __init__(self, lm, settings: AutocorrectSettings | None = None, user_dictionary=()):
+    def __init__(self, lm, settings: AutocorrectSettings | None = None, user_dictionary=(),
+                 lexicon: Lexicon | None = None):
         self.lm = lm
         self.settings = settings or AutocorrectSettings()
         self.user_dictionary = {word.lower() for word in user_dictionary}
-        self.lexicon = self._build_lexicon()
-        self.by_length: dict[int, list[str]] = {}
-        for word in self.lexicon:
-            self.by_length.setdefault(len(word), []).append(word)
-
-    def _build_lexicon(self) -> list[str]:
-        """The most frequent real words of the LM, in frequency order."""
-        models = getattr(self.lm, "models", [self.lm])
-        scored: dict[str, float] = {}
-        for model in models:
-            for word in model.words:
-                if _HAS_LETTER.search(word) and not _HAS_DIGIT.search(word):
-                    score = model.unigram_log_prob(word)
-                    if word not in scored or score > scored[word]:
-                        scored[word] = score
-        ranked = sorted(scored, key=lambda word: -scored[word])
-        return ranked[: self.settings.lexicon_size]
+        if lexicon is not None and lexicon.size != self.settings.lexicon_size:
+            raise ValueError("The shared lexicon was built for a different lexicon_size.")
+        # Shared with the writer-spelling pass, which ranks the same words.
+        self.lex = lexicon or Lexicon(lm, self.settings.lexicon_size)
+        self.lexicon = self.lex.words
+        self.by_length = self.lex.by_length
 
     # --- protection --------------------------------------------------------
     def protection(self, word: str, index: int, confidence: float | None) -> str | None:
@@ -174,15 +151,7 @@ class Autocorrector:
             if lowered and lowered != core.lower() and lowered not in seen and self.is_known(lowered):
                 found.append(lowered)
                 seen.add(lowered)
-        lowered = core.lower()
-        limit = self.settings.max_edit_distance
-        for length in range(len(lowered) - limit, len(lowered) + limit + 1):
-            for word in self.by_length.get(length, ()):
-                if word in seen:
-                    continue
-                if bounded_edit_distance(lowered, word, limit) <= limit:
-                    found.append(word)
-                    seen.add(word)
+        found.extend(self.lex.near(core, self.settings.max_edit_distance, skip=seen))
         return found
 
     # --- one line ----------------------------------------------------------
@@ -235,6 +204,7 @@ class Autocorrector:
         clone.lm = self.lm
         clone.settings = replace(self.settings, **changes)
         clone.user_dictionary = self.user_dictionary
+        clone.lex = self.lex
         clone.lexicon = self.lexicon
         clone.by_length = self.by_length
         if clone.settings.lexicon_size != self.settings.lexicon_size:

@@ -112,14 +112,14 @@ class NavigationTests(unittest.TestCase):
         self.assertIs(next_issue(self.words, a), d)
 
     def test_counts_and_bulk_actions(self):
-        self.assertEqual(issue_counts(self.words), (1, 2))
+        self.assertEqual(issue_counts(self.words), (1, 2, 0))
         self.assertEqual(issue_summary(self.words), "1 suggestion, 2 doubtful words")
         changed = reject_all(self.words)
         self.assertEqual([w.raw for w in changed], ["c"])
         self.assertEqual(self.words[2].final, "c")
-        self.assertEqual(issue_counts(self.words), (0, 2))  # doubtful words stay flagged
+        self.assertEqual(issue_counts(self.words), (0, 2, 0))  # doubtful words stay flagged
         self.assertEqual(len(accept_all(self.words)), 2)
-        self.assertEqual(issue_counts(self.words), (0, 0))
+        self.assertEqual(issue_counts(self.words), (0, 0, 0))
         self.assertEqual(self.words[0].status, KEPT)
 
     def test_accept_all_applies_suggestions(self):

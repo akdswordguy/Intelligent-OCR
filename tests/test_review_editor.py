@@ -5,7 +5,9 @@ import tkinter as tk
 import unittest
 from pathlib import Path
 
-from src.application.review import EDITED, KEPT, PENDING, REPLACED, ReviewWord, Suggestion
+from src.application.review import (
+    ACCEPTED, CLEAN, EDITED, EXACT, KEPT, NO_ISSUE, PENDING, REJECTED, REPLACED, ReviewWord, Suggestion,
+)
 from src.application.review_editor import ReviewEditor
 
 LINES = [("Dear Sarah, the weather", False), ("is fine today", True)]
@@ -107,6 +109,75 @@ class ReviewEditorTests(unittest.TestCase):
     def test_focus_line_reports_line_under_cursor(self):
         self.editor.focus_line(1)
         self.assertEqual(self.editor.line_at("insert"), 1)
+
+
+class SpellingViewTests(unittest.TestCase):
+    """The exact transcript and the clean copy in one widget (writer-spelling pass)."""
+
+    def setUp(self):
+        try:
+            self.root = tk.Tk()
+        except tk.TclError as error:  # no display
+            self.skipTest(f"Tk unavailable: {error}")
+        self.root.withdraw()
+        self.temporary = tempfile.TemporaryDirectory()
+        self.word = ReviewWord(0, 2, "recieve", 0.95, (), False, None, (10, 17),
+                               Suggestion("receive", "not in the dictionary", "spelling"))
+        self.editor = ReviewEditor(
+            self.root, [("i did not recieve the letter", False)], [self.word],
+            user_dictionary_path=Path(self.temporary.name) / "dict.txt",
+        )
+
+    def tearDown(self):
+        self.root.destroy()
+        self.temporary.cleanup()
+
+    def test_the_exact_view_shows_the_writers_spelling_in_its_own_colour(self):
+        self.assertEqual(self.editor.get_text(), "i did not recieve the letter")
+        self.assertIn("spelling", set(self.editor.text.tag_names(f"{self.word.key}.first")))
+
+    def test_the_toggle_switches_the_text_in_place(self):
+        self.editor.set_view(CLEAN)
+        self.root.update()
+        self.assertEqual(self.editor.get_text(), "i did not receive the letter")
+        self.editor.set_view(EXACT)
+        self.root.update()
+        self.assertEqual(self.editor.get_text(), "i did not recieve the letter")
+
+    def test_both_texts_are_available_whichever_view_is_shown(self):
+        for view in (EXACT, CLEAN):
+            self.editor.set_view(view)
+            self.root.update()
+            self.assertEqual(self.editor.view_text(EXACT), "i did not recieve the letter")
+            self.assertEqual(self.editor.view_text(CLEAN), "i did not receive the letter")
+
+    def test_showing_the_clean_copy_is_not_mistaken_for_the_user_typing(self):
+        """The widget text changes on a toggle; that must not be recorded as an edit."""
+        self.editor.set_view(CLEAN)
+        self.root.update()
+        self.assertEqual(self.word.status, NO_ISSUE)
+        self.assertEqual(self.word.spelling_status, PENDING)
+        self.assertEqual(self.word.exact, "recieve")
+
+    def test_rejecting_the_fix_restores_the_writers_spelling_in_the_clean_view(self):
+        self.editor.set_view(CLEAN)
+        self.editor._decide(self.word, self.word.reject_spelling)
+        self.root.update()
+        self.assertEqual(self.word.spelling_status, REJECTED)
+        self.assertEqual(self.editor.get_text(), "i did not recieve the letter")
+
+    def test_adding_the_word_to_the_dictionary_withdraws_the_fix(self):
+        self.editor._add_to_dictionary(self.word)
+        self.root.update()
+        self.assertEqual(self.word.spelling_status, REJECTED)
+        self.assertEqual(self.editor.view_text(CLEAN), "i did not recieve the letter")
+
+    def test_accept_all_applies_the_fix_to_the_clean_copy_only(self):
+        self.editor.accept_all()
+        self.root.update()
+        self.assertEqual(self.word.spelling_status, ACCEPTED)
+        self.assertEqual(self.editor.view_text(EXACT), "i did not recieve the letter")
+        self.assertEqual(self.editor.view_text(CLEAN), "i did not receive the letter")
 
 
 if __name__ == "__main__":

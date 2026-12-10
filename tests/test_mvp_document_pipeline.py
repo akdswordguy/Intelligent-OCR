@@ -329,3 +329,48 @@ class AutocorrectWiringTests(unittest.TestCase):
         page = self.page()
         recognize_page(page, self.FakeRecognizer(), autocorrector=self.FakeCorrector())
         self.assertEqual(page.review_words[1].reject(), "plont")
+
+
+class SpellcheckWiringTests(unittest.TestCase):
+    """recognize_page must keep the writer's spelling in the transcript and the fix in the clean copy."""
+
+    FakeRecognizer = AutocorrectWiringTests.FakeRecognizer
+    page = AutocorrectWiringTests.page
+
+    class FakeSpeller:
+        def suggest_line(self, line):
+            from src.application.review import Suggestion
+            return {1: Suggestion(proposed="plant", reason="not in the dictionary", source="spelling")}
+
+    def test_without_a_spellchecker_the_two_texts_are_the_same(self):
+        from src.application.mvp_pipeline import recognize_page
+        page = self.page()
+        recognize_page(page, self.FakeRecognizer())
+        self.assertTrue(all(word.spelling is None for word in page.review_words))
+        self.assertEqual(page.clean_text, page.corrected_text)
+
+    def test_a_spelling_fix_changes_the_clean_copy_only(self):
+        from src.application.mvp_pipeline import recognize_page
+        page = self.page()
+        recognize_page(page, self.FakeRecognizer(), spellchecker=self.FakeSpeller())
+        flagged = page.review_words[1]
+        self.assertEqual((flagged.exact, flagged.clean), ("plont", "plant"))
+        self.assertEqual(page.raw_text, "the plont is here")
+        self.assertEqual(page.corrected_text, "the plont is here")
+        self.assertEqual(page.clean_text, "the plant is here")
+
+    def test_the_export_carries_both_transcripts(self):
+        import tempfile
+        from pathlib import Path
+
+        from src.application.mvp_pipeline import OCRDocument, export_document, recognize_page
+        page = self.page()
+        recognize_page(page, self.FakeRecognizer(), spellchecker=self.FakeSpeller())
+        document = OCRDocument(source_path=Path("sample.png"), pages=[page], is_pdf=False)
+        with tempfile.TemporaryDirectory() as temporary_name:
+            output_dir = export_document(document, temporary_name)
+            self.assertEqual((output_dir / "sample.corrected.txt").read_text(encoding="utf-8"), "the plont is here")
+            self.assertEqual((output_dir / "sample.clean.txt").read_text(encoding="utf-8"), "the plant is here")
+            review = json.loads((output_dir / "sample.review.json").read_text(encoding="utf-8"))
+            change = review["pages"][0]["spelling_changes"][0]
+            self.assertEqual((change["exact"], change["clean"], change["applied"]), ("plont", "plant", True))
