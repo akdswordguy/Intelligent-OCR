@@ -7,16 +7,22 @@ A pass that scores perfectly on WER is a pass that fixes nothing.
 
 So each proposal is judged on its own, as a decision:
 
-- ``fixed``   - the writer really did misspell the word, and the proposal is
-                the word they meant: the clean copy is better;
-- ``wrong``   - the word was correctly spelled (a name, a technical term, a
-                rare but real word) and the pass changed it: the failure that
-                matters;
-- ``neutral`` - a misspelling turned into a different wrong word, or a change
-                with no clear verdict;
-- ``ocr_*``   - the OCR had already misread the word, so this proposal says
-                nothing about writer spelling. ``ocr_fix`` means it happened
-                to repair the misreading, ``ocr_other`` that it did not.
+- ``fixed``      - the writer really did misspell the word, and the proposal is
+                   the word they meant: the clean copy is better;
+- ``wrong``      - the word was correctly spelled (a name, a technical term, a
+                   rare but real word) and the pass changed it;
+- ``misleading`` - the word was misspelled, but the proposal is a *different
+                   real word* from the one the writer meant (``countnes`` ->
+                   ``counties`` for "countries", ``legaly`` -> ``legal`` for
+                   "legally"). This is damage, not a draw: the reader is
+                   offered a word that reads as if it belonged there, which is
+                   harder to catch than the obvious misspelling it replaced;
+- ``neutral``    - a genuinely harmless change: the reading is no better and
+                   no worse, and nobody is misled;
+- ``ocr_*``      - the OCR had already misread the word, so this proposal says
+                   nothing about writer spelling. ``ocr_fix`` means it happened
+                   to repair the misreading, ``ocr_other`` that it did not
+                   (and those, too, dress a misreading up as a real word).
 
 Which of those a proposal is cannot be decided from the reference alone: when
 the OCR read the word correctly, only a reader can say whether the writer
@@ -28,8 +34,8 @@ misspelled it. The script therefore works in two steps.
    marked ``check`` are the hand-checked sample.
 2. ``--score`` reads that file back once the verdicts are filled in and writes
    ``summary.json``: the counts above, the precision
-   ``fixed / (fixed + wrong)``, and - as context, never as the target - what
-   the corrections did to CER and WER.
+   ``fixed / (fixed + wrong + misleading)``, and - as context, never as the
+   target - what the corrections did to CER and WER.
 
 ``--source reference`` runs the pass over the reference transcripts instead of
 the OCR output. That removes OCR noise entirely, so every proposal is about
@@ -49,6 +55,7 @@ import argparse
 import csv
 import difflib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -65,7 +72,7 @@ from src.metrics import compute_cer_wer  # noqa: E402
 PROPOSALS_NAME = "proposals.csv"
 FIELDS = ("line_id", "word_index", "written", "proposal", "reference_word", "ocr_read_it_right",
           "verdict", "verdict_source", "line", "reason")
-VERDICTS = ("fixed", "wrong", "neutral", "ocr_fix", "ocr_other", "check")
+VERDICTS = ("fixed", "wrong", "misleading", "neutral", "ocr_fix", "ocr_other", "check")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -73,6 +80,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--output-dir", type=Path, required=True, help="Run directory; holds proposals.csv and summary.json.")
     parser.add_argument("--propose", action="store_true", help="Step 1: write proposals.csv for hand-checking.")
     parser.add_argument("--score", action="store_true", help="Step 2: read the filled-in verdicts and write summary.json.")
+    parser.add_argument("--rule-search", action="store_true",
+                        help="Ask the adjudicated file whether any suppression rule would remove the bad "
+                             "proposals without losing good ones; writes rule_search.json.")
     parser.add_argument("--cache-dir", type=Path, default=None,
                         help="A run directory from scripts/evaluate_autocorrect.py --cache (needs no GPU here).")
     parser.add_argument("--dataset-csv", type=Path, default=None,
@@ -161,7 +171,10 @@ def score(rows: list[dict[str, str]], lines: list[tuple[str, str, str]], checker
     if unknown:
         raise SystemExit(f"Unknown verdict(s) in {PROPOSALS_NAME}: {unknown}. Use one of {VERDICTS}.")
     counts = {verdict: sum(1 for row in rows if row["verdict"] == verdict) for verdict in VERDICTS}
-    decided = counts["fixed"] + counts["wrong"]
+    # Precision counts a misleading proposal as damage: a real word in the
+    # wrong place is worse for a reader than the misspelling it replaced.
+    damage = counts["wrong"] + counts["misleading"]
+    decided = counts["fixed"] + damage
     references = [reference for _, reference, _ in lines]
     before = [text for _, _, text in lines]
     after = [checker.corrected_text(text) for text in before]
@@ -172,6 +185,7 @@ def score(rows: list[dict[str, str]], lines: list[tuple[str, str, str]], checker
         "lines": len(lines),
         "counts": counts,
         "hand_checked": len(rows) - counts["check"] - counts["ocr_fix"] - counts["ocr_other"],
+        "damage": damage,
         "precision_on_writer_spelling": (counts["fixed"] / decided) if decided else None,
         "still_unchecked": counts["check"],
         "against_the_reference": {
@@ -182,10 +196,59 @@ def score(rows: list[dict[str, str]], lines: list[tuple[str, str, str]], checker
     }
 
 
+# --- would a suppression rule help? ----------------------------------------
+
+def edit_start(written: str, proposal: str) -> int:
+    """Index of the first character where the two words differ."""
+    position = 0
+    while position < min(len(written), len(proposal)) and written[position] == proposal[position]:
+        position += 1
+    return position
+
+
+def rule_search(rows: list[dict[str, str]]) -> dict[str, object]:
+    """Every candidate rule against the hand-checked verdicts: what it removes, what it costs.
+
+    A rule is only worth adding if it removes misleading proposals without
+    losing fixes - and it has to do that by more than the margin a dozen
+    adjudicated points can support.
+    """
+    from src.application.autocorrect import split_affixes
+
+    items = []
+    for row in rows:
+        match = re.search(r"\+([\d.]+) nats", row["reason"])
+        written, proposal = split_affixes(row["written"])[1].lower(), split_affixes(row["proposal"])[1].lower()
+        items.append({
+            "bad": row["verdict"] in ("misleading", "wrong"),
+            "good": row["verdict"] == "fixed",
+            "gain": float(match.group(1)) if match else 0.0,
+            "ending_changed": written[-2:] != proposal[-2:],
+            "early_edit": edit_start(written, proposal) <= 1,
+        })
+    bad = sum(1 for item in items if item["bad"])
+    good = sum(1 for item in items if item["good"])
+
+    def measure(name, predicate):
+        return {"rule": name,
+                "misleading_removed": sum(1 for item in items if item["bad"] and predicate(item)),
+                "fixes_lost": sum(1 for item in items if item["good"] and predicate(item))}
+
+    results = []
+    for threshold in (5, 8, 9, 10, 12, 15):
+        results.append(measure(f"gain < {threshold}", lambda item, t=threshold: item["gain"] < t))
+        results.append(measure(f"ending changed and gain < {threshold}",
+                               lambda item, t=threshold: item["ending_changed"] and item["gain"] < t))
+        results.append(measure(f"edit in the first two letters and gain < {threshold}",
+                               lambda item, t=threshold: item["early_edit"] and item["gain"] < t))
+    results.append(measure("ending changed (any gain)", lambda item: item["ending_changed"]))
+    return {"misleading_and_wrong": bad, "fixes": good, "rules": results}
+
+
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
-    if args.propose == args.score:
-        raise SystemExit("Choose exactly one of --propose and --score.")
+    if sum((args.propose, args.score, args.rule_search)) != 1:
+        raise SystemExit("Choose exactly one of --propose, --score and --rule-search.")
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
     user_dictionary = ()
@@ -208,13 +271,24 @@ def main(argv: list[str] | None = None) -> None:
         to_check = sum(1 for row in rows if row["verdict"] == "check")
         print(f"{len(rows)} proposals, {to_check} need a hand-checked verdict "
               f"(the rest the reference settles). Fill the 'verdict' column of {path} "
-              f"with one of {VERDICTS[:3]}, then run --score.")
+              f"with one of {VERDICTS[:4]}, then run --score.")
         return
 
     if not path.is_file():
         raise SystemExit(f"No {PROPOSALS_NAME} in {args.output_dir}. Run --propose first.")
     with path.open(newline="", encoding="utf-8") as handle:
         rows = list(csv.DictReader(handle))
+
+    if args.rule_search:
+        found = rule_search(rows)
+        (args.output_dir / "rule_search.json").write_text(json.dumps(found, indent=2) + "\n", encoding="utf-8")
+        print(f"{found['misleading_and_wrong']} bad proposals, {found['fixes']} fixes")
+        for result in found["rules"]:
+            print(f"  {result['rule']:<45} removes {result['misleading_removed']:>2}, "
+                  f"loses {result['fixes_lost']:>2}")
+        print(f"Wrote {args.output_dir / 'rule_search.json'}")
+        return
+
     summary = score(rows, load_lines(args), checker)
     summary["settings"] = {"min_gain": args.min_gain, "max_edit_distance": args.max_edit_distance,
                            "min_length": args.min_length, "lexicon_size": args.lexicon_size,
@@ -227,8 +301,9 @@ def main(argv: list[str] | None = None) -> None:
     counts = summary["counts"]
     precision = summary["precision_on_writer_spelling"]
     print(f"{summary['proposals']} proposals on {summary['lines']} lines | "
-          f"{counts['fixed']} real spelling errors fixed, {counts['wrong']} correct words wrongly changed, "
-          f"{counts['neutral']} neutral | {counts['ocr_fix']} also repaired an OCR misreading, "
+          f"{counts['fixed']} real spelling errors fixed, {counts['misleading']} misleading "
+          f"(a real word, not the writer's), {counts['wrong']} correct words wrongly changed, "
+          f"{counts['neutral']} harmless | {counts['ocr_fix']} also repaired an OCR misreading, "
           f"{counts['ocr_other']} did not | {counts['check']} still unchecked")
     if precision is not None:
         print(f"precision on writer spelling: {precision:.0%}")

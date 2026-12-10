@@ -19,7 +19,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from scripts.evaluate_spellcheck import PROPOSALS_NAME, aligned_reference, main  # noqa: E402
+from scripts.evaluate_spellcheck import (  # noqa: E402
+    PROPOSALS_NAME, aligned_reference, edit_start, main, rule_search,
+)
 
 LINES = [
     # (written, reference): the writer misspelled "goverment"; the OCR also misread "labits".
@@ -38,6 +40,31 @@ class AlignmentTests(unittest.TestCase):
 
     def test_an_inserted_word_has_no_reference_word(self):
         self.assertEqual(aligned_reference("the big dog".split(), "the dog".split()), ["the", "", "dog"])
+
+
+class RuleSearchTests(unittest.TestCase):
+    """Before a suppression rule is added, it has to beat the adjudicated file."""
+
+    ROWS = [
+        {"written": "goverment", "proposal": "government", "verdict": "fixed",
+         "reason": "'goverment' is not in the dictionary; 'government' fits the sentence (+11.9 nats)"},
+        {"written": "controling", "proposal": "controlling", "verdict": "fixed",
+         "reason": "'controling' is not in the dictionary; 'controlling' fits the sentence (+3.8 nats)"},
+        {"written": "legaly", "proposal": "legal", "verdict": "misleading",
+         "reason": "'legaly' is not in the dictionary; 'legal' fits the sentence (+4.5 nats)"},
+    ]
+
+    def test_edit_start_finds_where_the_words_diverge(self):
+        self.assertEqual(edit_start("goverment", "government"), 5)
+        self.assertEqual(edit_start("coods", "goods"), 0)
+
+    def test_each_rule_reports_what_it_removes_and_what_it_costs(self):
+        found = rule_search(self.ROWS)
+        self.assertEqual((found["misleading_and_wrong"], found["fixes"]), (1, 2))
+        by_rule = {result["rule"]: result for result in found["rules"]}
+        # "gain < 5" catches the misleading one, but takes a real fix with it.
+        self.assertEqual(by_rule["gain < 5"], {"rule": "gain < 5", "misleading_removed": 1, "fixes_lost": 1})
+        self.assertEqual(by_rule["gain < 15"]["fixes_lost"], 2)
 
 
 class EvaluatorTests(unittest.TestCase):

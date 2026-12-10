@@ -152,6 +152,24 @@ class SpellChecker:
         return all(token in self.lex or token in self.user_dictionary or token.startswith("'") or token == "n't"
                    for token in tokens)
 
+    def joins_into_a_word(self, core: str, neighbours: Sequence[str]) -> bool:
+        """True if the word is half of a word written with a space in it.
+
+        "Now adays", "manu factured", "undergra duate": a word split in two is
+        not a misspelling, and the halves are never in the dictionary. This is
+        the hyphen rule without the hyphen, and it needs the neighbours, so it
+        lives here rather than in ``protection``.
+        """
+        lowered = core.lower()
+        for neighbour in neighbours:
+            _, other, _ = split_affixes(str(neighbour))
+            if not other:
+                continue
+            for joined in (other.lower() + lowered, lowered + other.lower()):
+                if joined in self.lex or joined in self.user_dictionary:
+                    return True
+        return False
+
     def in_vocabulary(self, core: str) -> bool:
         """True if the LM has seen every part of the word, however rarely."""
         tokens = [token for token in tokenize(core) if _HAS_LETTER.search(token)]
@@ -174,6 +192,10 @@ class SpellChecker:
             if self.protection(word, index) is not None:
                 continue
             prefix, core, suffix = split_affixes(word)
+            neighbours = ([words[index - 1]] if index else list(before[-1:])) + \
+                         ([words[index + 1]] if index + 1 < len(words) else list(after[:1]))
+            if self.joins_into_a_word(core, neighbours):
+                continue
             # Transpositions count as one edit: "recieve" is one slip, not two.
             options = self.lex.near(core, self.settings.max_edit_distance, transpositions=True)
             if not options:

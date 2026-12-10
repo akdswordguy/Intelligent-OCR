@@ -293,22 +293,44 @@ against them - a pass that scores perfectly is a pass that fixes nothing.
 reference settles it (an OCR misreading), and `--score` reads back the
 hand-checked verdicts.
 
+A proposal that replaces a misspelling with a *different real word* is
+counted as **misleading**, not neutral: `countnes` → `counties` (the writer
+meant "countries") reads as if it belonged there, which is harder for a reader
+to catch than the misspelling it replaced. The first adjudication filed twelve
+such cases as neutral; they are damage and are now counted as damage.
+
 school_notebooks **val**, 451 lines, WikiText-103 LM
-(`outputs/evaluation/spellcheck_school_val_20261210_final/`):
+(`outputs/evaluation/spellcheck_school_val_20261210_v2/`):
 
-| Run | Proposals | Spelling errors fixed | Correct words wrongly changed | Neutral | Repaired an OCR misreading |
+| Run | Proposals | Fixed | Misleading | Correct words changed | Repaired an OCR misreading |
 |---|---|---|---|---|---|
-| over the reference transcripts | 76 | **64** | **0** | 12 | n/a |
-| over v4's OCR output | 17 | 1 | **0** | 2 | 3 of 14 |
+| over the reference transcripts | 74 | **64** | 10 | **0** | n/a |
+| over v4's OCR output | 16 | 1 | 1 | **0** | 3 of 14 |
 
-The reference run is the measurement of the pass itself (no OCR noise): 64 of
-76 proposals are real fixes - `goverment`, `imposible`, `talanted`,
-`habbits` - and not one correctly spelled word was changed. The 12 neutral
-ones are nearly all words broken across lines (`duate` of "undergraduate",
-`adays` of "Nowadays") or a misspelling whose intended word was two edits away
-(`legaly` → `legal`, meant "legally"). Against the references the clean copy
-scores 0.37% CER / 2.12% WER - that number *is* the corrections, and it is the
-reason WER is not the metric here.
+The honest headline is **74 proposals, 64 correct, 10 misleading** - precision
+86%, not "0 harmful". The ten are `duate` ("undergraduate"), `trush`,
+`importants` ("importance"), `rechon` ("reckon"), `countnes` ("countries"),
+`healths`, `dvities`, `cloced` ("conclude"), `metails` ("metals") and `legaly`
+("legally"). Against the references the clean copy scores 0.37% CER / 2.12%
+WER - that number *is* the corrections, and it is the reason WER is not the
+metric here.
+
+**Can a threshold remove them? No.** `--rule-search` asks the adjudicated file
+directly and writes `rule_search.json`. Suppressing a small gain where the edit
+changes the word's ending removes 3 of the 10 and costs 5 of the 64; a gain
+threshold high enough to remove all ten (12 nats) costs 39 of the 64. The one
+zero-cost variant (an edit in the first two letters, below 9 nats) removes 2
+with a 0.4-nat margin to the nearest real fix: noise from ten adjudicated
+points, not a rule.
+
+What did work carries no threshold at all, and is the hyphen rule's twin: a
+word is left alone when **joining it to its neighbour makes a dictionary word**
+(`manu factured` → manufactured, `Now adays` → nowadays). A word written with a
+space in it is not a misspelling. That removed 2 of the 12 originally
+adjudicated, at no cost to any of the 64, and the table above includes it. The
+remaining ten are what the tracked-change UI is for: the exact transcript keeps
+the writer's word, and a proposal has to be accepted before it appears
+anywhere.
 
 **`require_unseen` is what makes the zero.** Without it the same run changed
 three correctly spelled words: the British `summarise`, the plural `pluses`

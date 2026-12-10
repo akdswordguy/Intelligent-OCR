@@ -35,6 +35,7 @@ CORPUS = [
     "the teacher gave a separate notebook to every student .",
     "the letter from the teacher was about the lesson .",
     "every student in the class will keep a notebook .",
+    "the teacher took the notebook from the student .",
 ]
 # Singletons below min_word_count become the UNK class, as a real corpus's
 # long tail does; without them the LM has no unknown mass to charge for.
@@ -122,6 +123,14 @@ class SpellCheckerTests(unittest.TestCase):
         """'transpor- / tation': the hyphen marks the break, the next line carries the rest."""
         page = self.checker.suggest_page([line(["the", "lettr-"]), line(["ter", "is", "here"])])
         self.assertEqual(page, {})
+
+    def test_a_word_written_with_a_space_in_it_is_left_alone(self):
+        """"note book" is one word split in two, not two misspellings ("manu factured")."""
+        self.assertTrue(self.checker.joins_into_a_word("book", ["note"]))   # -> notebook
+        self.assertFalse(self.checker.joins_into_a_word("book", ["the"]))
+        # Alone, "book" is an unknown word one edit from "took" and gets a proposal.
+        self.assertEqual(self.proposals(["the", "teacher", "book", "it"], min_length=4), {2: "took"})
+        self.assertEqual(self.proposals(["the", "note", "book", "it"], min_length=4), {})
 
     def test_a_page_is_scored_as_running_text(self):
         """A word at the edge of a line still has the neighbouring line as context."""

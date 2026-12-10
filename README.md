@@ -92,9 +92,10 @@ Target: CER < 10% and WER < 10% on full validation (2,078 lines). Roadmap:
   clean copy (toggle in the review toolbar, purple highlight, accept or reject
   per word), and the export writes both. CER/WER cannot judge it - the
   benchmark transcripts keep the writers' mistakes - so it is measured as
-  fixes vs damage: on school_notebooks val's 451 reference lines, **64
-  spelling errors fixed, 0 correct words changed** (12 neutral);
-  `outputs/evaluation/spellcheck_school_val_20261210_final/`.
+  fixes vs damage: on school_notebooks val's 451 reference lines, **74
+  proposals, 64 correct, 10 misleading** (a real word, but not the one the
+  writer meant) and **0 correctly spelled words changed**;
+  `outputs/evaluation/spellcheck_school_val_20261210_v2/`.
 - **v5 prepared (2026-11-27), not yet trained:** IAM back to 55%, peak LR 5e-6,
   8 epochs, `--photo-aug-prob 0.35`, and a hard IAM constraint on epoch
   selection (`--val-cer-limit 0.034`), so no epoch that breaks IAM can be

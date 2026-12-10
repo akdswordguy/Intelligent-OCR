@@ -520,20 +520,32 @@ metric is fixes vs damage per proposal, on a hand-checked sample
 (`scripts/evaluate_spellcheck.py`, two steps: `--propose`, then `--score`
 once the verdicts are filled in).
 
-| school_notebooks val (451 lines, WikiText LM) | Proposals | Fixed | Wrongly changed | Neutral |
+| school_notebooks val (451 lines, WikiText LM) | Proposals | Fixed | Misleading | Correct words changed |
 |---|---|---|---|---|
-| over the reference transcripts | 76 | **64** | **0** | 12 |
-| over v4's OCR output | 17 | 1 | **0** | 2 (+3 that repaired a misreading) |
+| over the reference transcripts | 74 | **64** | 10 | **0** |
+| over v4's OCR output | 16 | 1 | 1 | **0** (+3 that repaired a misreading) |
+
+A proposal that turns a misspelling into a *different real word* (`countnes` →
+`counties`, meant "countries") is counted as **misleading**, not neutral: it
+reads as if it belonged there. The headline is 74 proposals, 64 correct, 10
+misleading - precision 86%.
 
 What the measurement taught, each lesson kept in the engine:
 1. a word the LM has seen anywhere, however rarely, must be left alone
    (`require_unseen`): without it the pass changed `summarise`, `pluses` and
    `educations`, and a larger lexicon cannot help - `teh` ranks 55k and
    `summarise` 74k;
-2. a word hyphenated at a line break is half a word, not a misspelling;
+2. a word hyphenated at a line break is half a word, not a misspelling - and
+   so is the half on the next line, and so is a word written with a space in
+   it, which is caught by joining it to its neighbour (`manu factured`);
 3. four-letter candidates are nearly all line-break fragments, so the minimum
    length is 5 here against B2's 4;
 4. swaps must count as one edit, or the motivating case (`recieve`) is out of
+   reach at distance 1;
+5. no gain threshold separates the ten misleading proposals from the 64 fixes.
+   `--rule-search` scores every candidate rule against the adjudicated file:
+   the cheapest that removes all ten costs 39 fixes. The answer is the
+   tracked-change UI, not a tighter threshold.
    reach at distance 1.
 
 Nothing is applied to the transcript: the app keeps an exact transcript and a

@@ -134,8 +134,11 @@ reported result depends on.
   keeps an exact transcript and a clean copy (toggle, purple highlight) and the
   export writes both. CER/WER cannot judge it - the benchmarks keep the writers'
   mistakes - so it is measured as fixes vs damage on a hand-checked sample:
-  school_notebooks val, 76 proposals over the reference lines, 64 fixed, 0 correct
-  words changed (`outputs/evaluation/spellcheck_school_val_20261210_final/`).
+  school_notebooks val, 74 proposals over the reference lines, **64 correct, 10
+  misleading** (a real word, not the writer's), 0 correctly spelled words changed
+  (`outputs/evaluation/spellcheck_school_val_20261210_v2/`). No gain threshold
+  separates the ten from the 64 - `evaluate_spellcheck.py --rule-search` shows
+  what each candidate rule costs - so they stay what they are: tracked changes.
 - **v5 is prepared but not launched:** `--mix "iam=0.55,gnhk=0.20,school=0.10,synthetic=0.15"`,
   `--epoch-lines 17000`, `--epochs 8`, `--learning-rate 5e-6`,
   `--photo-aug-prob 0.35`, `--val-cer-limit 0.034` (new: an epoch above that
