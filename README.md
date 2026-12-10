@@ -97,7 +97,9 @@ Target: CER < 10% and WER < 10% on full validation (2,078 lines). Roadmap:
   writer meant) and **0 correctly spelled words changed**;
   `outputs/evaluation/spellcheck_school_val_20261210_v2/`.
 - **v5 prepared (2026-11-27), not yet trained:** IAM back to 55%, peak LR 5e-6,
-  8 epochs, `--photo-aug-prob 0.35`, and a hard IAM constraint on epoch
+  8 epochs, `--photo-aug-prob 0.2` (the probability is per transform, so it
+  stacks: 0.35 averages 2.8 transforms an image, 0.5 averages 4.0, which is
+  what hurt bio2 in v4), and a hard IAM constraint on epoch
   selection (`--val-cer-limit 0.034`), so no epoch that breaks IAM can be
   chosen. See [docs/REAL_WORLD_PLAN.md](docs/REAL_WORLD_PLAN.md) §4.
 - Review app: line detection v3 (phone photos), per-word confidence (B1), the

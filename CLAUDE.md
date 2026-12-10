@@ -141,8 +141,14 @@ reported result depends on.
   what each candidate rule costs - so they stay what they are: tracked changes.
 - **v5 is prepared but not launched:** `--mix "iam=0.55,gnhk=0.20,school=0.10,synthetic=0.15"`,
   `--epoch-lines 17000`, `--epochs 8`, `--learning-rate 5e-6`,
-  `--photo-aug-prob 0.35`, `--val-cer-limit 0.034` (new: an epoch above that
-  IAM validation CER can never become best_model). Smoke-tested only.
+  `--photo-aug-prob 0.2`, `--val-cer-limit 0.034` (new: an epoch above that
+  IAM validation CER can never become best_model), initialised from
+  `stage1_v3_20261121/best_model`. Smoke-tested only; launched by the user in
+  a separate shell, into a fresh dated directory.
+  **0.2, not 0.35:** the probability is per transform, so it stacks - 0.35
+  averages 2.8 transforms per image and 0.5 averages 4.0, which is what hurt
+  bio2 in v4. Anywhere still saying 0.35 is stale (REAL_WORLD_PLAN section 4
+  is right).
 - **v4 data mix (2026-11-22).** `src/data/mixture.py` combines IAM
   train (9,350), GNHK train (4,196), school_notebooks train (1,438) and
   synthetic lines; `--mix`, `--epoch-lines`, `--photo-aug-prob` and
