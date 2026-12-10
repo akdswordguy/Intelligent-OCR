@@ -82,7 +82,7 @@ decisions were made on validation only.
 | `docs/FINAL_APP_SPEC.md` | Keep until the UI work lands, then mark each requirement done or dropped |
 | `docs/PRODUCT_PLAN.md` | Keep, marked as the next project (web/on-device), not v1.0 |
 | `docs/MVP.md`, `docs/CLAUDE_CODE_PROMPT.md` | Superseded; move to `docs/archive/` with a one-line note at the top of each |
-| `docs/HISTORY.md` | New, from the README's status log |
+| `docs/HISTORY.md` | **Written 2026-12-10** from the README's status log; the README keeps one link to it |
 | `docs/DOCUMENTATION_PLAN.md` | This file; delete it once the rewrite is done |
 
 ## 5. Fill-in order
@@ -92,7 +92,50 @@ decisions were made on validation only.
 3. *Needs the UI pass:* sections 1, 3, 4 and the screenshot - they describe
    the product, so they are written against the finished screens, not the
    current developer layout.
-4. *Can be written now:* section 6, `docs/HISTORY.md`, the archive moves.
+4. *Can be written now:* section 6 and `docs/HISTORY.md` - **both written on
+   2026-12-10**: the history is at `docs/HISTORY.md`, and section 6's text is
+   the block below, ready to paste once the README is rewritten. The archive
+   moves are still to do.
+
+## 7. README section 6, ready to paste
+
+> ## How it works
+>
+> Everything runs on your machine: one fine-tuned recognition model, no cloud
+> service, no account.
+>
+> ```
+> page image (photo or PDF)
+>   -> straighten          perspective and skew correction (src/inference/page_geometry.py)
+>   -> find the lines      text-line boxes in reading order (src/inference/line_detection.py),
+>                          each trimmed back to the writing itself
+>   -> read each line      TrOCR, fine-tuned (src/inference/trocr_inference.py),
+>                          4-beam search, one line at a time
+>   -> score each word     the model's own confidence per word (src/inference/word_confidence.py)
+>   -> two correction passes
+>                          misreadings, where the model was unsure (src/application/autocorrect.py)
+>                          writer spelling, over the whole text  (src/application/spellcheck.py)
+>   -> review              editable draft, highlights, accept or reject (src/application/review*.py)
+>   -> export              Word, PDF, searchable PDF, exact transcript and clean copy
+> ```
+>
+> The model is `microsoft/trocr-base-stage1`, fine-tuned on the IAM Handwriting
+> Database with writer-independent splits, then on a mixture that adds
+> real-photo and synthetic handwriting. `microsoft/trocr-base-handwritten` was
+> deliberately **not** used: it had already been fine-tuned on IAM, so an IAM
+> score from it would mean nothing.
+>
+> Two rules shape the whole design. **Raw recognition is never overwritten:**
+> the first reading of a page is kept, every change is yours or one you
+> accepted, and the review record saves which. And **a correction is a
+> proposal, not an edit:** suspected misreadings and suspected spelling slips
+> are shown in different colours, the exact transcript keeps what was written,
+> and the clean copy is a separate output.
+
+The block is written for a reader who has never seen the project, as the
+acceptance check in FINAL_APP_SPEC requires. It names source files because the
+examiner reads this section too; drop the parenthesised paths if the README is
+ever split into a user guide and a method section.
 
 ## 6. Rules for the writing
 
