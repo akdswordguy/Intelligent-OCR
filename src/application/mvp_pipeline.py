@@ -324,6 +324,8 @@ def recognize_page(
         predictions = [inference.predict_image(crop) for crop in crops]
 
     dictionary = list(user_dictionary)
+    # The speller reads the page as running text, not as unrelated lines.
+    page_spellings = spellchecker.suggest_page(lines) if spellchecker is not None else {}
     page.review_words = []
     for index, (region, prediction, line) in enumerate(zip(page.regions, predictions, lines)):
         region.raw_text = prediction
@@ -331,7 +333,7 @@ def recognize_page(
         # B2 proposes, the reader decides: a suggestion only pre-fills the word
         # and is shown as a pending issue in the editor.
         suggestions = autocorrector.suggest_line(line) if (autocorrector is not None and line is not None) else None
-        spellings = spellchecker.suggest_line(line) if (spellchecker is not None and line is not None) else None
+        spellings = page_spellings.get(index)
         page.review_words.extend(build_line_words(index, line, dictionary, suggestions, spellings))
     page.recognized = True
     page.corrected_text = page.raw_text

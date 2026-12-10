@@ -338,9 +338,12 @@ class SpellcheckWiringTests(unittest.TestCase):
     page = AutocorrectWiringTests.page
 
     class FakeSpeller:
-        def suggest_line(self, line):
+        """The page, not the line, is what the speller is asked about."""
+
+        def suggest_page(self, lines):
             from src.application.review import Suggestion
-            return {1: Suggestion(proposed="plant", reason="not in the dictionary", source="spelling")}
+            return {index: {1: Suggestion(proposed="plant", reason="not in the dictionary", source="spelling")}
+                    for index, line in enumerate(lines) if line is not None}
 
     def test_without_a_spellchecker_the_two_texts_are_the_same(self):
         from src.application.mvp_pipeline import recognize_page

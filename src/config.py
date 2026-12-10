@@ -132,8 +132,14 @@ AUTOCORRECT_LM = PROJECT_ROOT / "outputs" / "lm" / "wikitext103_3gram_20261027"
 # wrongly changed, on a hand-checked sample. See docs/IMPROVEMENT_PLAN.md.
 SPELLCHECK_MIN_GAIN = 3.0
 SPELLCHECK_MAX_EDIT_DISTANCE = 1
-SPELLCHECK_MIN_LENGTH = 4
+# Five, not B2's four: at four letters the words that reach this pass are
+# mostly fragments of a word broken over two lines ("gies" of "technolo-gies")
+# and abbreviations, and each has a plausible real word one edit away.
+SPELLCHECK_MIN_LENGTH = 5
 SPELLCHECK_LEXICON_SIZE = AUTOCORRECT_LEXICON_SIZE
+# A word the LM has seen anywhere is left alone even when it is outside the
+# lexicon: see SpellSettings.require_unseen for what that is worth, measured.
+SPELLCHECK_REQUIRE_UNSEEN = True
 # The same LM as B2; the spelling pass loads it lazily in the review app.
 SPELLCHECK_LM = AUTOCORRECT_LM
 

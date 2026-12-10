@@ -125,6 +125,17 @@ reported result depends on.
   `scripts/evaluate_autocorrect.py`, thresholds in `src/config.py`). On
   school_notebooks val: CER unchanged 7.87%, WER 19.55% → 19.41%, 0 harmful
   edits of 14. Retune the thresholds after any retrain, like B1's.
+- **Writer-spelling correction is a second pass** (`src/application/spellcheck.py`,
+  `scripts/evaluate_spellcheck.py`, thresholds in `src/config.py`). B2 is gated on
+  OCR confidence, so it never sees a word the model read correctly and the writer
+  misspelled; this pass reads the final text with no gate. Its dictionary is the
+  top-50k lexicon (`src/application/lexicon.py`, shared with B2), it only acts on
+  words the LM has never seen, and every proposal is a **tracked change**: the app
+  keeps an exact transcript and a clean copy (toggle, purple highlight) and the
+  export writes both. CER/WER cannot judge it - the benchmarks keep the writers'
+  mistakes - so it is measured as fixes vs damage on a hand-checked sample:
+  school_notebooks val, 76 proposals over the reference lines, 64 fixed, 0 correct
+  words changed (`outputs/evaluation/spellcheck_school_val_20261210_final/`).
 - **v5 is prepared but not launched:** `--mix "iam=0.55,gnhk=0.20,school=0.10,synthetic=0.15"`,
   `--epoch-lines 17000`, `--epochs 8`, `--learning-rate 5e-6`,
   `--photo-aug-prob 0.35`, `--val-cer-limit 0.034` (new: an epoch above that

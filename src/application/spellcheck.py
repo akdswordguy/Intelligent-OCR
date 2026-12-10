@@ -15,6 +15,8 @@ The two passes are deliberately kept apart:
 asks               "did the model misread?"    "did the writer misspell?"
 gate               OCR confidence < ceiling    none: every word is read
 dictionary         the LM's whole vocabulary   the top-N frequency lexicon
+                                               (and never a word the LM has
+                                               seen at all: see require_unseen)
 candidates         other beams, then lexicon   lexicon only (no image evidence)
 shown as           the word, pre-corrected     a tracked change, exact text kept
 =================  ==========================  ==============================
@@ -45,6 +47,7 @@ from src.application.lexicon import Lexicon
 from src.application.review import Suggestion
 from src.config import (
     SPELLCHECK_LEXICON_SIZE, SPELLCHECK_MAX_EDIT_DISTANCE, SPELLCHECK_MIN_GAIN, SPELLCHECK_MIN_LENGTH,
+    SPELLCHECK_REQUIRE_UNSEEN,
 )
 from src.inference.word_confidence import LineConfidence
 from src.lm.ngram import tokenize
@@ -67,6 +70,19 @@ class SpellSettings:
 
     min_length: int = SPELLCHECK_MIN_LENGTH
     """Short words carry too little evidence; ``teh`` is also ``tea`` and ``ten``."""
+
+    require_unseen: bool = SPELLCHECK_REQUIRE_UNSEEN
+    """Only question a word the language model has never seen anywhere.
+
+    The dictionary (the frequency lexicon) is what makes a word *suspicious*;
+    this is what stops the pass acting on a rare but real one. On the 451
+    reference lines of school_notebooks val it removed every one of the three
+    correct words the pass would otherwise have changed - the British
+    ``summarise``, the plural ``pluses`` and ``educations`` - at the cost of
+    one real fix (``alway`` -> ``always``). What it gives up is the handful of
+    misspellings so common that a 100M-word corpus contains them (``teh``,
+    ``wich``); those are left to the reader.
+    """
 
     protect_capitalised: bool = True
     """Leave a mid-line capitalised word alone: it is usually a name."""
@@ -99,7 +115,7 @@ class SpellChecker:
         being a name.
         """
         settings = self.settings
-        _, core, _ = split_affixes(word)
+        _, core, suffix = split_affixes(word)
         if not core or not _HAS_LETTER.search(core):
             return "punctuation or symbol"
         if _HAS_DIGIT.search(core):
@@ -110,10 +126,17 @@ class SpellChecker:
             return "acronym"
         if settings.protect_capitalised and index > 0 and core[:1].isupper():
             return "capitalised mid-line: probably a name"
+        # A word broken over two lines ("transpor- tation") is half a word, and
+        # the half is never in the dictionary. Three of the first measurement's
+        # four bad proposals were line-break fragments.
+        if "-" in suffix:
+            return "hyphenated at a line break: half a word"
         if len(core) < settings.min_length:
             return "too short to judge"
         if self.is_spelled(core):
             return "a dictionary word"
+        if settings.require_unseen and self.in_vocabulary(core):
+            return "rare, but the language model has seen it"
         return None
 
     def is_spelled(self, core: str) -> bool:
@@ -129,9 +152,18 @@ class SpellChecker:
         return all(token in self.lex or token in self.user_dictionary or token.startswith("'") or token == "n't"
                    for token in tokens)
 
+    def in_vocabulary(self, core: str) -> bool:
+        """True if the LM has seen every part of the word, however rarely."""
+        tokens = [token for token in tokenize(core) if _HAS_LETTER.search(token)]
+        return bool(tokens) and all(self.lm.in_vocab(token) for token in tokens)
+
     # --- one line ----------------------------------------------------------
-    def suggest_words(self, words: Sequence[str]) -> dict[int, Suggestion]:
-        """Spelling proposals by word index for one line of text."""
+    def suggest_words(self, words: Sequence[str], before: Sequence[str] = (), after: Sequence[str] = ()) -> dict[int, Suggestion]:
+        """Spelling proposals by word index for one line of text.
+
+        ``before`` and ``after`` are the neighbouring lines' words, so a word
+        at the edge of a line is still scored in its sentence's context.
+        """
         suggestions: dict[int, Suggestion] = {}
         for index, word in enumerate(words):
             if self.protection(word, index) is not None:
@@ -141,8 +173,8 @@ class SpellChecker:
             options = self.lex.near(core, self.settings.max_edit_distance, transpositions=True)
             if not options:
                 continue
-            left = tokenize(" ".join(words[:index]))[-2:]
-            right = tokenize(" ".join(words[index + 1:]))[:2]
+            left = tokenize(" ".join(list(before) + list(words[:index])))[-2:]
+            right = tokenize(" ".join(list(words[index + 1:]) + list(after)))[:2]
             baseline = self.lm.window_log_prob(left, tokenize(core), right)
             best, best_score = None, baseline + self.settings.min_gain
             for option in options:
@@ -165,6 +197,25 @@ class SpellChecker:
     def suggest_line(self, line: LineConfidence) -> dict[int, Suggestion]:
         """The same proposals for a recognised line (the OCR confidences are ignored)."""
         return self.suggest_words([word.word for word in line.words])
+
+    def suggest_page(self, lines: Sequence[LineConfidence | None]) -> dict[int, dict[int, Suggestion]]:
+        """Proposals for a whole page, by line index then word index.
+
+        A page is read as running text: each line is scored with the line
+        before and the line after as context, because a sentence does not stop
+        at the edge of a line.
+        """
+        words = [[word.word for word in line.words] if line is not None else [] for line in lines]
+        proposals: dict[int, dict[int, Suggestion]] = {}
+        for index, line_words in enumerate(words):
+            if not line_words:
+                continue
+            before = words[index - 1] if index else []
+            after = words[index + 1] if index + 1 < len(words) else []
+            found = self.suggest_words(line_words, before, after)
+            if found:
+                proposals[index] = found
+        return proposals
 
     def suggest_text(self, text: str) -> dict[int, Suggestion]:
         return self.suggest_words(text.split())

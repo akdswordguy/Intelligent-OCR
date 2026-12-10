@@ -506,6 +506,39 @@ and the confidence cache agree on all 451 lines, character for character.
   (`outputs/evaluation/autocorrect_school_val_v4_beam8_20261127/`.)
 - Neither method is close to the product goal. Against the same baseline the
   8-beam oracle is 13.97% WER.
+
+### Phase 3 step 3: writer-spelling correction (2026-12-10)
+A separate pass from B2 auto-correct, measured separately too, because the two
+answer different questions: B2 repairs *misreadings* and is gated on OCR
+confidence; the spelling pass reads the final text as text and questions what
+the *writer* spelled wrong. Spec and numbers:
+`docs/INTELLIGENT_REVIEW_SPEC.md` section B2b.
+
+**CER and WER do not apply.** The benchmark transcripts record the writers'
+own mistakes, so every correct fix moves the text away from the reference. The
+metric is fixes vs damage per proposal, on a hand-checked sample
+(`scripts/evaluate_spellcheck.py`, two steps: `--propose`, then `--score`
+once the verdicts are filled in).
+
+| school_notebooks val (451 lines, WikiText LM) | Proposals | Fixed | Wrongly changed | Neutral |
+|---|---|---|---|---|
+| over the reference transcripts | 76 | **64** | **0** | 12 |
+| over v4's OCR output | 17 | 1 | **0** | 2 (+3 that repaired a misreading) |
+
+What the measurement taught, each lesson kept in the engine:
+1. a word the LM has seen anywhere, however rarely, must be left alone
+   (`require_unseen`): without it the pass changed `summarise`, `pluses` and
+   `educations`, and a larger lexicon cannot help - `teh` ranks 55k and
+   `summarise` 74k;
+2. a word hyphenated at a line break is half a word, not a misspelling;
+3. four-letter candidates are nearly all line-break fragments, so the minimum
+   length is 5 here against B2's 4;
+4. swaps must count as one edit, or the motivating case (`recieve`) is out of
+   reach at distance 1.
+
+Nothing is applied to the transcript: the app keeps an exact transcript and a
+clean copy, and every change is accepted or rejected by the reader.
+
 
 
 ### Phase 4: Only if Phase 3 falls short

@@ -79,11 +79,12 @@ class Lexicon:
         models = getattr(lm, "models", [lm])
         scored: dict[str, float] = {}
         for model in models:
-            for word in model.words:
-                if word != UNK and _HAS_LETTER.search(word) and not _HAS_DIGIT.search(word):
-                    score = model.unigram_log_prob(word)
-                    if word not in scored or score > scored[word]:
-                        scored[word] = score
+            words = [word for word in model.words
+                     if word != UNK and _HAS_LETTER.search(word) and not _HAS_DIGIT.search(word)]
+            # One vectorised call: scoring 300,000 words one at a time took seconds.
+            for word, score in zip(words, model.unigram_log_probs(words)):
+                if word not in scored or score > scored[word]:
+                    scored[word] = float(score)
         return sorted(scored, key=lambda word: -scored[word])
 
     def __contains__(self, word: object) -> bool:

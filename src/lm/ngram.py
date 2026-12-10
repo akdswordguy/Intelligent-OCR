@@ -135,6 +135,11 @@ class NGramLM:
     def unigram_log_prob(self, word: str) -> float:
         return float(self.token_log_probs([word.lower()])[0])
 
+    def unigram_log_probs(self, words: Sequence[str]) -> np.ndarray:
+        """Every word's unigram log-probability in one pass (ranking the whole vocabulary is 300k calls otherwise)."""
+        ids = self.ids([word.lower() for word in words])
+        return self.log_p1[ids].astype(np.float64) - np.where(ids == self.unk_id, self.oov_penalty, 0.0)
+
     def window_log_prob(self, left: Sequence[str], middle: Sequence[str], right: Sequence[str] = ()) -> float:
         """Score of ``middle`` in context: its tokens plus the next two ``right`` tokens, given two ``left`` tokens.
 
@@ -165,6 +170,11 @@ class MixtureLM:
 
     def unigram_log_prob(self, word: str) -> float:
         return float(self.token_log_probs([word.lower()])[0])
+
+    def unigram_log_probs(self, words: Sequence[str]) -> np.ndarray:
+        stacked = np.stack([model.unigram_log_probs(words) for model in self.models])
+        with np.errstate(divide="ignore"):
+            return np.logaddexp.reduce(stacked + np.log(self.weights)[:, None], axis=0)
 
     def window_log_prob(self, left: Sequence[str], middle: Sequence[str], right: Sequence[str] = ()) -> float:
         left, right = list(left)[-2:], list(right)[:2]

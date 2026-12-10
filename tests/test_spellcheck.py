@@ -113,8 +113,25 @@ class SpellCheckerTests(unittest.TestCase):
                                user_dictionary=["recieve"], lexicon=self.checker.lex)
         self.assertEqual(checker.suggest_words(["i", "did", "not", "recieve", "the", "letter"]), {})
 
+    def test_a_word_broken_over_two_lines_is_left_alone(self):
+        """'transpor-' is half of 'transportation', not a misspelling of 'transport'."""
+        self.assertEqual(self.proposals(["the", "lettr-", "is", "here"]), {})
+        self.assertIsNotNone(self.checker.protection("lettr-", 1))
+
+    def test_a_page_is_scored_as_running_text(self):
+        """A word at the edge of a line still has the neighbouring line as context."""
+        page = self.checker.suggest_page([line(["i", "did", "not", "recieve"]), line(["the", "letter"])])
+        self.assertEqual({index: {i: s.proposed for i, s in found.items()} for index, found in page.items()},
+                         {0: {3: "receive"}})
+
     def test_a_technical_word_with_no_near_dictionary_word_is_left_alone(self):
         self.assertEqual(self.proposals(["geitonogamy", "and", "xenogamy", "differ"]), {})
+
+    def test_a_rare_word_the_model_has_seen_is_left_alone(self):
+        """Outside the dictionary is suspicious; never seen at all is what it acts on."""
+        narrow = SpellChecker(self.lm, SpellSettings(min_gain=0.0, lexicon_size=5))
+        self.assertEqual(narrow.protection("letter", 1), "rare, but the language model has seen it")
+        self.assertIsNone(narrow.with_settings(require_unseen=False).protection("letter", 1))
 
     def test_min_gain_blocks_a_weakly_supported_change(self):
         self.assertEqual(self.proposals(["i", "did", "not", "recieve", "the", "letter"], min_gain=1000.0), {})

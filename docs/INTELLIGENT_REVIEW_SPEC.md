@@ -249,6 +249,78 @@ but the LM tokenizes `didn't` as `did` + `n't`, so every contraction counted as
 unknown and the speller proposed `didn` for `didn't`, `won` for `won't`,
 `cast` for `can't`. `Autocorrector.is_known` now asks the LM's own tokenizer.
 
+### B2b. Writer-spelling correction (2026-12-10)
+
+B2 asks "did the model misread this?", so it only looks at words the
+recogniser was unsure of. A word the model read **correctly and confidently**
+that the writer themselves misspelled - `recieve`, `goverment` - never reaches
+it. `src/application/spellcheck.py` is the second pass, over the final text,
+with no OCR gate at all.
+
+| | B2 auto-correct | writer-spelling pass |
+|---|---|---|
+| asks | did the model misread? | did the writer misspell? |
+| gate | OCR confidence < ceiling | none: every word is read |
+| dictionary | the LM's whole vocabulary | the top-50k frequency lexicon |
+| candidates | other beams, then the lexicon | the lexicon only |
+| distance | Levenshtein ≤ 1 | Levenshtein with swaps ≤ 1 (`recieve` is one slip) |
+| shown as | the word, pre-corrected | a tracked change; the transcript keeps the word |
+
+The dictionary differs on purpose: WikiText-103 contains `teh`, `wich` and
+`untill`, so "in the LM vocabulary" would wave every common misspelling
+through. A word *outside* the top-50k is suspicious; a word the LM has
+**never seen at all** is what the pass acts on (`require_unseen`), which is
+what keeps rare real words safe.
+
+Protection, all measured as necessary: names and acronyms as in B2, plus a
+word hyphenated at a line break (`transpor-` is half of `transportation`), a
+minimum length of 5 (at 4 letters nearly everything that reaches the pass is a
+line-break fragment), and the user dictionary.
+
+**Two outputs, not one.** Each proposal is a tracked change: `ReviewWord` has
+an `exact` and a `clean` reading, the editor shows either view and switches in
+place (`set_view`), spelling gets its own **purple** highlight against B1's
+yellow and B2's green, and each change is accepted or rejected on its own.
+Export writes both: `.corrected.txt` / `.docx` are the exact transcript,
+`.clean.txt` / `.clean.docx` the clean copy, and `review.json` lists every
+tracked change with its decision.
+
+**Measured differently, because CER/WER cannot judge it.** The benchmark
+transcripts keep the writers' own mistakes, so a correct fix *raises* WER
+against them - a pass that scores perfectly is a pass that fixes nothing.
+`scripts/evaluate_spellcheck.py` therefore judges each proposal on its own:
+`--propose` writes `proposals.csv` with a verdict filled in only where the
+reference settles it (an OCR misreading), and `--score` reads back the
+hand-checked verdicts.
+
+school_notebooks **val**, 451 lines, WikiText-103 LM
+(`outputs/evaluation/spellcheck_school_val_20261210_final/`):
+
+| Run | Proposals | Spelling errors fixed | Correct words wrongly changed | Neutral | Repaired an OCR misreading |
+|---|---|---|---|---|---|
+| over the reference transcripts | 76 | **64** | **0** | 12 | n/a |
+| over v4's OCR output | 17 | 1 | **0** | 2 | 3 of 14 |
+
+The reference run is the measurement of the pass itself (no OCR noise): 64 of
+76 proposals are real fixes - `goverment`, `imposible`, `talanted`,
+`habbits` - and not one correctly spelled word was changed. The 12 neutral
+ones are nearly all words broken across lines (`duate` of "undergraduate",
+`adays` of "Nowadays") or a misspelling whose intended word was two edits away
+(`legaly` → `legal`, meant "legally"). Against the references the clean copy
+scores 0.37% CER / 2.12% WER - that number *is* the corrections, and it is the
+reason WER is not the metric here.
+
+**`require_unseen` is what makes the zero.** Without it the same run changed
+three correctly spelled words: the British `summarise`, the plural `pluses`
+and `educations`. All three are in WikiText's vocabulary but outside the top
+50k - where common misspellings also live (`teh` is rank 55k, `wich` 87k), so
+a bigger lexicon trades one error for the other. Leaving seen words alone
+costs one real fix (`alway` → `always`) and removes all three. The ablation is
+`--allow-known-words`.
+
+The verdicts in `proposals.csv` were adjudicated by Claude, not by a second
+reader; the file is kept so they can be checked.
+
 **Name protection** costs nothing on school_notebooks val (same CER and WER,
 three fewer neutral edits): IELTS essays have few proper nouns. It earns its
 place on the user's pages. At edit distance 2 with protection off,

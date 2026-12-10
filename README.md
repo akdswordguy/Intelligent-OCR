@@ -84,12 +84,24 @@ Target: CER < 10% and WER < 10% on full validation (2,078 lines). Roadmap:
   19.41%, and makes **0 harmful edits** out of 14. Name protection keeps
   `Xenogamy`, `CSE`, `aditya` and `swordguy` untouched. Wired into
   `recognize_page`, where every proposal is a pending review word.
+- **Writer-spelling correction (2026-12-10)**
+  (`src/application/spellcheck.py`, `scripts/evaluate_spellcheck.py`). A
+  second pass, independent of OCR confidence, so a word the model read
+  correctly but the writer misspelled (`goverment`) is caught too. Every
+  proposal is a **tracked change**: the app shows an exact transcript and a
+  clean copy (toggle in the review toolbar, purple highlight, accept or reject
+  per word), and the export writes both. CER/WER cannot judge it - the
+  benchmark transcripts keep the writers' mistakes - so it is measured as
+  fixes vs damage: on school_notebooks val's 451 reference lines, **64
+  spelling errors fixed, 0 correct words changed** (12 neutral);
+  `outputs/evaluation/spellcheck_school_val_20261210_final/`.
 - **v5 prepared (2026-11-27), not yet trained:** IAM back to 55%, peak LR 5e-6,
   8 epochs, `--photo-aug-prob 0.35`, and a hard IAM constraint on epoch
   selection (`--val-cer-limit 0.034`), so no epoch that breaks IAM can be
   chosen. See [docs/REAL_WORLD_PLAN.md](docs/REAL_WORLD_PLAN.md) §4.
 - Review app: line detection v3 (phone photos), per-word confidence (B1), the
-  Word-style review editor (B3) and the B2 auto-correct engine. The app loads
+  Word-style review editor (B3), the B2 auto-correct engine and the
+  writer-spelling pass. The app loads
   `stage1_v3_20261121` with `beam4_suppress` and re-tuned doubtful-word
   thresholds.
 
