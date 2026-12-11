@@ -5,7 +5,8 @@ using writer-independent splits, plus a Tkinter review app for pages and
 PDFs. **Roadmap: `docs/IMPROVEMENT_PLAN.md` (accuracy) and
 `docs/INTELLIGENT_REVIEW_SPEC.md` (line detection + Word-style review), and
 `docs/PRODUCT_PLAN.md` (zero-budget on-device product), and
-`docs/REAL_WORLD_PLAN.md` (real-photo readiness; current priority). Read them first.**
+`docs/REAL_WORLD_PLAN.md` (real-photo readiness), and
+`docs/FINAL_APP_SPEC.md` (v1.0 product UI — the closing phase). Read them first.**
 Target: CER < 10% and WER < 10% on full validation, then one final test run.
 
 ## Environment (Windows)
@@ -85,7 +86,7 @@ At the end of each phase, list cleanup candidates with their sizes, then
 Never delete anything under `data/`, or the only copy of a checkpoint that a
 reported result depends on.
 
-## Known state (2026-11-27)
+## Known state (2026-12-11)
 - **App checkpoint: `outputs/checkpoints/stage1_v3_20261121/best_model`**
   (`APP_CHECKPOINT`), epoch 10, peak LR 1e-5. Full validation, `beam4_suppress`:
   CER 3.10%, WER 7.93%, 0% empty (strict 3.23% / 8.33%). Both IAM targets met.
@@ -104,7 +105,7 @@ reported result depends on.
   swordsguy) and their phrasing ("Say my name" is a whole line of the `name`
   page). The filter now keeps 2,414 benchmark-specific words and 20,029
   three-word sequences out of training data.
-- **v4 is trained and is not the app checkpoint.**
+- **v4 is superseded by v5, historical only.**
   `outputs/checkpoints/stage1_v4_20261125/best_model` (epoch 3, early-stopped
   after 7). school_notebooks val CER 7.94% / WER 19.64% (v3: 10.08% / 23.85%),
   but IAM validation CER 4.36% / WER 10.23% (v3: 3.10% / 7.93%), so it failed
@@ -139,12 +140,24 @@ reported result depends on.
   (`outputs/evaluation/spellcheck_school_val_20261210_v2/`). No gain threshold
   separates the ten from the 64 - `evaluate_spellcheck.py --rule-search` shows
   what each candidate rule costs - so they stay what they are: tracked changes.
-- **v5 is prepared but not launched:** `--mix "iam=0.55,gnhk=0.20,school=0.10,synthetic=0.15"`,
-  `--epoch-lines 17000`, `--epochs 8`, `--learning-rate 5e-6`,
-  `--photo-aug-prob 0.2`, `--val-cer-limit 0.034` (new: an epoch above that
-  IAM validation CER can never become best_model), initialised from
-  `stage1_v3_20261121/best_model`. Smoke-tested only; launched by the user in
-  a separate shell, into a fresh dated directory.
+- **v5 is trained and is the confirmed release model** (2026-12-11), but the
+  app does not load it yet. `outputs/checkpoints/stage1_v5_20261210/best_model`,
+  epoch 8 of 8, `--mix "iam=0.55,gnhk=0.20,school=0.10,synthetic=0.15"`,
+  `--epoch-lines 17000`, `--learning-rate 5e-6`, `--photo-aug-prob 0.2`,
+  `--val-cer-limit 0.034` (an epoch above that IAM validation CER can never
+  become best_model; 6 of 8 epochs met it, against none of v4's), initialised
+  from `stage1_v3_20261121/best_model`. Full splits, `beam4_suppress`
+  (`outputs/evaluation/release_20261211/comparison.json`): IAM validation CER
+  3.22% / WER 8.10% (strict 3.34% / 8.49%), school_notebooks val CER 6.39% /
+  WER 16.76%, real pages 40.60% / 74.68% end to end and 20.95% / 52.74% on
+  gold crops. Both gates pass. Raw page WER rose while CER fell: that is the
+  v4 list-marker artifact again, and with leading markers ignored v5 beats v3
+  on all four page metrics (e2e 39.37% / 71.18%, gold crops 19.78% / 49.34%).
+  **Still to do before the app moves:** `APP_CHECKPOINT` in `src/config.py`,
+  then retune B1, B2 and re-propose the writer-spelling pass, in the order
+  REAL_WORLD_PLAN step 3 gives. Not worth another training run - the epoch-8
+  gain was 0.0008 selection CER at LR 0, and half the page error is
+  segmentation.
   **0.2, not 0.35:** the probability is per transform, so it stacks - 0.35
   averages 2.8 transforms per image and 0.5 averages 4.0, which is what hurt
   bio2 in v4. Anywhere still saying 0.35 is stale (REAL_WORLD_PLAN section 4

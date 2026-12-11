@@ -18,7 +18,7 @@ Raw IAM forms are in `data/raw/iam/archive/`; cropped line images and split CSVs
 
 The retired `microsoft/trocr-base-handwritten` baseline obtained CER 0.0607 and WER 0.3201 on 1,925 test samples. This is historical context only, not the independent Stage1 experiment.
 
-## Current project status (2026-10-27)
+## Current project status (2026-12-11)
 
 Target: CER < 10% and WER < 10% on full validation (2,078 lines). Roadmap:
 [docs/IMPROVEMENT_PLAN.md](docs/IMPROVEMENT_PLAN.md).
@@ -96,12 +96,22 @@ Target: CER < 10% and WER < 10% on full validation (2,078 lines). Roadmap:
   proposals, 64 correct, 10 misleading** (a real word, but not the one the
   writer meant) and **0 correctly spelled words changed**;
   `outputs/evaluation/spellcheck_school_val_20261210_v2/`.
-- **v5 prepared (2026-11-27), not yet trained:** IAM back to 55%, peak LR 5e-6,
-  8 epochs, `--photo-aug-prob 0.2` (the probability is per transform, so it
-  stacks: 0.35 averages 2.8 transforms an image, 0.5 averages 4.0, which is
-  what hurt bio2 in v4), and a hard IAM constraint on epoch
+- **v5 trained and confirmed as the release model (2026-12-11)**,
+  `outputs/checkpoints/stage1_v5_20261210/best_model` (epoch 8 of 8). IAM back
+  to 55%, peak LR 5e-6, `--photo-aug-prob 0.2` (the probability is per
+  transform, so it stacks: 0.35 averages 2.8 transforms an image, 0.5 averages
+  4.0, which is what hurt bio2 in v4), and a hard IAM constraint on epoch
   selection (`--val-cer-limit 0.034`), so no epoch that breaks IAM can be
-  chosen. See [docs/REAL_WORLD_PLAN.md](docs/REAL_WORLD_PLAN.md) §4.
+  chosen. Full splits, `beam4_suppress`
+  (`outputs/evaluation/release_20261211/comparison.json`): **IAM validation
+  CER 3.22% / WER 8.10%** (2,078 lines; strict 3.34% / 8.49%) and
+  **school_notebooks val CER 6.39% / WER 16.76%** (451 lines). Both release
+  gates pass - IAM CER <= 3.4% and WER < 10%, school WER below v4's 19.64% -
+  so v5 replaces v3 as the shipping checkpoint: it holds IAM within 0.12 CER
+  points of v3 while cutting school CER by 37% relative. Real pages are
+  40.60% CER end to end and 20.95% on correct line boxes, i.e. **half the
+  page error is still line segmentation, not reading.** See
+  [docs/REAL_WORLD_PLAN.md](docs/REAL_WORLD_PLAN.md) §4 and step 3.
 - Review app: line detection v3 (phone photos), per-word confidence (B1), the
   Word-style review editor (B3), the B2 auto-correct engine and the
   writer-spelling pass. The app loads

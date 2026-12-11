@@ -417,7 +417,28 @@ three things and nothing else.
 below v4's 19.64%. If no epoch meets the IAM constraint, the mixture - not the
 selection rule - is what has to change next.
 
-### Step 3: the release comparison, the moment v5 finishes (prepared 2026-12-10)
+### Step 3: the release comparison (run 2026-12-11) - v5 ships
+
+**Done.** `outputs/evaluation/release_20261211/comparison.json`, one run, three
+checkpoints, `beam4_suppress` + `autocontrast_grayscale` throughout, with
+`--gt-crops-dir` so the pages are scored both ways. It took 38 minutes
+of GPU for the three (06:56-07:33) and wrote 28 MB.
+
+| | IAM val CER / WER | school val CER / WER | pages e2e CER / WER | gold crops CER / WER |
+|---|---|---|---|---|
+| v3 | **3.10% / 7.93%** | 10.08% / 23.85% | 41.05% / **70.46%** | 20.55% / 52.74% |
+| v4 | 4.36% / 10.23% | 7.94% / 19.64% | 41.18% / 73.42% | **20.35% / 51.90%** |
+| v5 | 3.22% / 8.10% | **6.39% / 16.76%** | **40.60%** / 74.68% | 20.95% / 52.74% |
+
+**Both gates pass:** IAM CER 3.22% <= 3.4%, IAM WER 8.10% < 10%, school WER
+16.76% < v4's 19.64%. The raw page WER rise is the list-marker artifact again
+(§ below); with leading markers ignored v5 beats v3 on all four page metrics
+(e2e 39.37% / 71.18%, gold crops 19.78% / 49.34%). Full write-up and the
+per-page table: `docs/IMPROVEMENT_PLAN.md` "v5 results".
+
+The plan as it was prepared, kept for the record:
+
+### Step 3 as prepared (2026-12-10)
 
 One command, three checkpoints, the same decoder and preprocessing for all of
 them, into a new dated directory. Nothing here is decided on a test split.
