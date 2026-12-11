@@ -382,25 +382,74 @@ separate output.
 
 ## Packaging a Windows build
 
+The build environment is `.build-venv`, which is **CPU-only torch** - not the
+CUDA wheel in `.venv`. 250 MB against 4,415 MB, and a packaged app cannot use a
+GPU it was not built for.
+
 ```powershell
-.\.build-venv\Scripts\python.exe scripts\build_release.py --check   # costs, nothing written
-.\.build-venv\Scripts\python.exe scripts\build_release.py
+# once, to create that environment
+py -3.13 -m venv .build-venv
+.\.build-venv\Scripts\python.exe -m pip install PySide6 pillow pymupdf numpy
+.\.build-venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cpu `
+  --extra-index-url https://pypi.org/simple torch==2.11.0 transformers==4.46.3 pyinstaller
+
+# every build
+.\.build-venv\Scripts\python.exe scripts\build_release.py --check    # costs; writes nothing
+.\.build-venv\Scripts\python.exe scripts\build_release.py            # the app folder
+.\.build-venv\Scripts\python.exe scripts\build_release.py --assets --out dist\assets
 ```
 
-`packaging/intelligent_ocr.spec` bundles the code; the model (1,544 MB) and the
-language model (205 MB) are copied **beside** the executable, where
-`src/config.py` looks for them when frozen - a bundle would otherwise unpack
-1.7 GB into a temporary folder on every launch. Expect a release folder of
-roughly 2.5 GB.
+`--check` first: it reports whether PyInstaller is there, whether torch is the
+CPU wheel, and the size of everything that will be copied, without downloading
+or writing anything. The build refuses to overwrite an existing `--out`.
 
-Build in an environment with **CPU-only torch**, not the CUDA wheel: 250 MB
-against 4,415 MB, and a packaged app cannot use a GPU it was not built for.
-The spec says torch rather than ONNX Runtime, revising
-[docs/FINAL_APP_SPEC.md](docs/FINAL_APP_SPEC.md): once measured, ONNX fp32 was
-the same size as the checkpoint and 0.74x the CPU speed, int8 was 6.93% CER
-against 1.00%, and a torch-free path would mean hand-writing numpy
-preprocessing and a 4-beam decoder - new code exactly where being wrong is
-expensive.
+### Two distribution shapes
+
+The whole thing is about 2.5 GB, which is over GitHub Releases' 2 GB per-file
+limit, so the default splits it:
+
+| | App folder | Model | First run |
+| --- | --- | --- | --- |
+| **Split** (default) | ~700 MB | published separately as two zips | downloads 1,750 MB once |
+| **Single folder** (`--with-model`) | ~2.5 GB | inside the folder | nothing to download |
+
+**Split.** `--assets` writes two zips and records their real sizes and SHA-256
+into `packaging/assets.json`. Upload both to a host that serves plain files over
+HTTPS - a Hugging Face model repository is the obvious one - then set `base_url`
+in that file to the download prefix (for Hugging Face,
+`https://huggingface.co/<user>/<repo>/resolve/main`) and **rebuild the app**, so
+the bundled manifest carries it.
+
+On first run the app fetches them into `%LOCALAPPDATA%\IntelligentOCR`, before
+torch is even imported, and shows megabytes on the progress screen - "Getting
+the model, the first time only". It verifies the SHA-256 and installs nothing
+unless it matches: a cut-off download is the likeliest failure on a 1.5 GB
+transfer, and a half-installed model would be loaded and then fail somewhere
+deep in the recogniser. If the download fails, the message names the asset, the
+URL and the exact folder to unpack it into by hand - and the app then finds it
+there on the next launch. An empty `base_url` means the app will not download
+at all and says so.
+
+**Single folder** (`--with-model`) copies both beside the executable, where
+`src/config.py` looks for them when frozen. Nothing is ever downloaded. Host it
+anywhere that takes a 2.5 GB file.
+
+Both shapes use one code path: the app looks in the cache first, then beside the
+executable. That second place is also how a development checkout works, so the
+app you test from source and the app you ship resolve their model the same way.
+
+The model and the LM are never put *inside* the bundle in either shape:
+PyInstaller would unpack 1.7 GB into a temporary folder on every launch.
+
+### Why torch and not ONNX Runtime
+
+This revises [docs/FINAL_APP_SPEC.md](docs/FINAL_APP_SPEC.md), which chose ONNX
+before it was measured. Once measured: ONNX fp32 is the same size as the
+checkpoint and **0.74x** the CPU speed, and int8 is 6.93% CER against 1.00%.
+`optimum`'s ONNX path needs torch for its tensors anyway, so a genuinely
+torch-free app would mean hand-writing numpy preprocessing and a 4-beam decoder
+over raw ORT sessions - new code exactly where being wrong is expensive, for a
+saving the 1.5 GB of weights dominates regardless.
 
 ## Reproducing the work
 
