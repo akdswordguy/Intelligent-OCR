@@ -34,6 +34,12 @@ Target: CER < 10% and WER < 10% on full validation, then one final test run.
    for the frozen school_notebooks benchmark
    (`data/derived/school_notebooks_en/`, seed 49, writer-independent): decide on
    its `val` split, report on its `test` split, and never train on either.
+   Both seals are **enforced** in `scripts/evaluate_ocr_checkpoints.py`: a
+   `--split test` run and a `--dataset-csv .../test.csv` run both refuse
+   without `--final-test-run "<who asked and why>"`, which lands in the run
+   manifest, and both refuse `--limit`. The `--dataset-csv` half of that guard
+   was missing until 2026-12-11, so school_notebooks test was readable by any
+   ordinary run for the three weeks it existed; nothing had read it.
 2. **Never modify** `data/raw/`, `data/processed/` or the split CSVs. Never
    run `scripts/prepare_iam.py` or `scripts/split_dataset.py`.
 3. **Never overwrite** a checkpoint or evaluation directory. Every run gets a
@@ -87,10 +93,23 @@ Never delete anything under `data/`, or the only copy of a checkpoint that a
 reported result depends on.
 
 ## Known state (2026-12-11)
-- **App checkpoint: `outputs/checkpoints/stage1_v3_20261121/best_model`**
-  (`APP_CHECKPOINT`), epoch 10, peak LR 1e-5. Full validation, `beam4_suppress`:
-  CER 3.10%, WER 7.93%, 0% empty (strict 3.23% / 8.33%). Both IAM targets met.
-  B1 thresholds retuned for it: first word < 0.61, others < 0.50.
+- **App checkpoint: `outputs/checkpoints/stage1_v5_20261210/best_model`**
+  (`APP_CHECKPOINT`), since 2026-12-11. Full validation, `beam4_suppress`:
+  CER 3.22%, WER 8.10%, 0% empty (strict 3.34% / 8.49%). Both IAM targets met.
+  Details in the v5 entry below.
+  **B1 is retuned for it and for precision, not recall** (FINAL_APP_SPEC §4):
+  first word < 0.40, others < 0.26, which flags 3.3% of correct words and
+  catches 44.8% of errors, against v3's 9.2% / 74.3%. A false alarm costs more
+  than a miss, because the draft is editable and read anyway. The `doubtful`
+  rule (50.4% caught at 3.7% flagged) is the preferred rule for the UI phase
+  and needs a third threshold `low_confidence_flags` does not take.
+  **B2 and the writer-spelling pass are NOT retuned for v5** - they still
+  carry v4/v3 numbers and are marked stale in `src/config.py`. Doing so is
+  item 0 of `docs/DOCUMENTATION_PLAN.md`'s fill-in order, blocking the README.
+- Previous app checkpoint, historical: `stage1_v3_20261121/best_model`
+  (epoch 10, peak LR 1e-5), full validation CER 3.10% / WER 7.93%
+  (strict 3.23% / 8.33%), B1 at 0.61 / 0.50. Still the best IAM checkpoint,
+  by 0.12 CER points; v5 is 3.69 points better on school_notebooks.
 - Earlier runs, historical only: `stage1_v2_20261025` (CER 5.36%, WER 12.43%)
   and `outputs/checkpoints/{best_model,latest_checkpoint}` (the old `<s>` loop).
 - Phase 3 step 1 (n-best + word trigram LM rescoring, `src/lm/`) is built but
@@ -153,11 +172,16 @@ reported result depends on.
   gold crops. Both gates pass. Raw page WER rose while CER fell: that is the
   v4 list-marker artifact again, and with leading markers ignored v5 beats v3
   on all four page metrics (e2e 39.37% / 71.18%, gold crops 19.78% / 49.34%).
-  **Still to do before the app moves:** `APP_CHECKPOINT` in `src/config.py`,
-  then retune B1, B2 and re-propose the writer-spelling pass, in the order
-  REAL_WORLD_PLAN step 3 gives. Not worth another training run - the epoch-8
-  gain was 0.0008 selection CER at LR 0, and half the page error is
-  segmentation.
+  **The app loads it since 2026-12-11** (`APP_CHECKPOINT` moved, B1 retuned);
+  B2 and the writer-spelling pass are still to retune, as above. Not worth
+  another training run - the epoch-8 gain was 0.0008 selection CER at LR 0,
+  and half the page error is segmentation.
+  **Known issue, flagged and not being chased:** on real pages v5 has the best
+  CER and the worst WER of the three, because it inserts spaces inside words
+  v3 kept whole (`aswell` -> `as well`, `CSE` -> `C B E C`): 28.3% more words
+  than the reference against v3's 19.0%, on the same amount of ink. One
+  spurious space costs ~0.08% CER and ~0.84% WER, which is the whole
+  divergence. See the "Known issue" block under REAL_WORLD_PLAN step 3.
   **0.2, not 0.35:** the probability is per transform, so it stacks - 0.35
   averages 2.8 transforms per image and 0.5 averages 4.0, which is what hurt
   bio2 in v4. Anywhere still saying 0.35 is stale (REAL_WORLD_PLAN section 4
