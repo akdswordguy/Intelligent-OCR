@@ -147,17 +147,62 @@ English**, where every proposal is a candidate false alarm:
 | 6.0 | 1 | 0.06 |
 | **8.0** | **0** | **0.00** |
 
-**`GRAMMAR_MIN_GAIN = 8.0`.** It is the lowest threshold with no damage on
-either sample.
+**Third control: real OCR output.** The two above are both *transcripts* -
+text as written. They cannot show a misread word landing inside a confusion
+group, which is a worse failure than either error alone, because the pass then
+argues confidently about a word that was never on the page. Measured on v5's
+recognised text for school_notebooks val, 451 lines / 3,601 words:
 
-**The control is what chose it, and the hand-built set would have chosen
-wrong.** On the 50 lines, 4.0 also shows zero correct words changed, so that
-set alone says "use 4.0 and get 66.7% recall". It says that because it holds
-only 14 correct lines, about 120 words - far too little to see a false-alarm
-rate. 16,095 words can: at 4.0 the pass fires 11 times on correct English, and
-hand-checking those eleven found **9 false alarms and 2 real errors in the
-source text** (`these three men has a date with destiny`). Nine spurious
-highlights per 16,000 words is roughly one per page.
+| min_gain | proposals | per 1,000 words | on a misread word |
+|---|---|---|---|
+| 4.0 | 3 | 0.83 | 0 |
+| 6.0 | 0 | 0.00 | 0 |
+| **8.0** | **0** | **0.00** | **0** |
+
+**`GRAMMAR_MIN_GAIN = 8.0`, and the pass is on.** It is the lowest threshold
+with no damage on any of the three samples: zero proposals on 16,095 words of
+correct transcripts, zero on 3,601 words of real OCR output, 15 of 36 errors
+fixed on the hand-built set with nothing broken.
+
+### Why 8.0 and not 4.0: the controls decided it
+
+**The hand-built set recommended 4.0, and it would have been wrong.** On those
+50 lines, 4.0 shows zero correct words changed and 66.7% recall against 8.0's
+41.7% - read alone, that set says to take 4.0 and the extra recall. It says
+that because it holds only 14 correct lines, about 120 words, which is far too
+little to see a false-alarm rate at all.
+
+Each corpus control then found damage the set could not:
+
+- **16,095 words of correct English**: at 4.0 the pass fires 11 times.
+  Hand-checking all eleven found **9 false alarms and 2 real errors in the
+  source** (`these three men has a date with destiny`). Nine spurious
+  highlights per 16,000 words is about one per page - on a third colour
+  competing for the reader's attention.
+- **3,601 words of real OCR output**: at 4.0 the rate is **1.94 per 1,000
+  words against the transcript control's 0.68**, nearly three times higher,
+  and without the OCR-doubt gate **3 of 7 proposals sat on a misread word**.
+  One was `creative` read as `a active`, after which the pass reasoned about
+  an `a` the writer never wrote.
+
+The general lesson, which is not specific to grammar: **a hand-built set with
+a handful of controls can measure what a pass fixes, but it cannot measure how
+often it fires when it should stay quiet.** That needs a corpus, and for
+anything that runs on recognised text it needs a corpus of recognised text,
+not of transcripts.
+
+### The OCR-doubt gate
+
+`GRAMMAR_SKIP_DOUBTFUL = True`. A word the recogniser is unsure of is never
+judged, because the pass's question - "did the writer choose the wrong word?"
+- is unanswerable when we do not know what the writer wrote.
+
+It is **defence in depth and changes nothing at the shipped threshold**: at
+8.0 there are no proposals on recognised text with the gate or without it. Its
+value is at lower thresholds, where it removes every proposal that sat on a
+misread word (at 4.0: 7 proposals down to 3, misreads 3 down to 0). It is
+there in case the threshold is lowered or a retrain moves the confidence
+calibration.
 
 ### Honest limits of these numbers
 
@@ -183,10 +228,10 @@ click menu, F8 steps through it with the others.
 grammar change appears only in the clean copy, and the export writes both.
 Nothing is ever applied silently.
 
-### Default: off until you decide
+### Default: on since 2026-12-11
 
-`GRAMMAR_ENABLED = False`. The numbers above are the case for turning it on;
-the decision is deliberate rather than implied by the code landing.
+`GRAMMAR_ENABLED = True`, enabled on the strength of the three measurements
+above rather than by the code landing.
 
 ### Route B (future work): a neural grammar model in ONNX
 

@@ -52,14 +52,73 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--min-gain", type=float, default=GRAMMAR_MIN_GAIN)
     parser.add_argument("--sweep", action="store_true", help="Score every threshold in SWEEP_GAINS.")
     parser.add_argument(
+        "--no-skip-doubtful", action="store_true",
+        help="Judge words the recogniser doubts too. Only for measuring what the gate is worth.",
+    )
+    parser.add_argument(
         "--control-csv", type=Path, default=None,
         help="A transcript CSV of ordinary correct English (e.g. data/processed/validation.csv). "
              "Every proposal on it is a candidate false alarm. This is the larger and more "
              "trustworthy half of the measurement: the hand-built set has only a few control "
              "lines, so it cannot show a false-alarm rate.",
     )
+    parser.add_argument(
+        "--ocr-cache", type=Path, default=None,
+        help="A line_confidence.jsonl from evaluate_autocorrect.py --cache. Counts proposals on "
+             "real OCR *output* rather than on transcripts, which is where a misread word can "
+             "land inside a confusion group and draw a grammar highlight onto an OCR error.",
+    )
     parser.add_argument("--output-dir", type=Path, required=True)
     return parser.parse_args(argv)
+
+
+def ocr_rate(path: Path, checker: GrammarChecker) -> dict:
+    """Proposals on recognised text, split by whether the OCR read the word correctly.
+
+    The transcript control cannot see this case: there, every word is what the
+    writer wrote. Here a word like ``user`` misread as ``was`` is suddenly a
+    member of a confusion set, and a grammar proposal on top of an OCR error is
+    worse than either alone - it argues confidently about the wrong word.
+    """
+    from scripts.tune_word_confidence import label_words
+
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    words_total = 0
+    found: list[dict] = []
+    for record in records:
+        words = [w["word"] for w in record["words"]]
+        words_total += len(words)
+        # Pass the doubt flags, so this measures what the app would actually do
+        # (GrammarSettings.skip_doubtful). With the gate off they are ignored.
+        suggestions = checker.suggest_words(
+            words, doubtful=[bool(w.get("doubtful", False)) for w in record["words"]]
+        )
+        if not suggestions:
+            continue
+        correct = label_words(record.get("reference", ""), words)
+        for index, suggestion in sorted(suggestions.items()):
+            found.append({
+                "line_id": record.get("line_id", ""),
+                "written": words[index],
+                "proposed": suggestion.proposed,
+                "ocr_read_it_right": bool(correct[index]) if index < len(correct) else None,
+                "doubtful": bool(record["words"][index].get("doubtful", False)),
+                "confidence": round(float(record["words"][index].get("confidence", 0.0)), 4),
+                "ocr_text": record.get("text", ""),
+                "reference": record.get("reference", ""),
+                "reason": suggestion.reason,
+            })
+    on_misread = sum(1 for f in found if f["ocr_read_it_right"] is False)
+    return {
+        "source": str(path),
+        "lines": len(records),
+        "words": words_total,
+        "proposals": len(found),
+        "per_1000_words": round(len(found) / words_total * 1000, 3) if words_total else 0.0,
+        "on_a_misread_word": on_misread,
+        "on_a_doubtful_word": sum(1 for f in found if f["doubtful"]),
+        "examples": found,
+    }
 
 
 def control_rate(path: Path, checker: GrammarChecker) -> dict:
@@ -174,7 +233,7 @@ def main(argv: list[str] | None = None) -> int:
     print(header)
     print("-" * len(header))
     for gain in gains:
-        checker = GrammarChecker(lm, GrammarSettings(min_gain=gain))
+        checker = GrammarChecker(lm, GrammarSettings(min_gain=gain, skip_doubtful=not args.no_skip_doubtful))
         scored = judge(rows, checker)
         results.append({"min_gain": gain, **{k: v for k, v in scored.items() if k != "proposals"}})
         c = scored["counts"]
@@ -202,11 +261,24 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{'min_gain':>9}{'proposals':>11}{'per 1000 words':>16}")
         print("-" * 36)
         for gain in gains:
-            measured = control_rate(args.control_csv, GrammarChecker(lm, GrammarSettings(min_gain=gain)))
+            measured = control_rate(args.control_csv, GrammarChecker(lm, GrammarSettings(min_gain=gain, skip_doubtful=not args.no_skip_doubtful)))
             controls.append({"min_gain": gain, **{k: v for k, v in measured.items() if k != "examples"},
                              "examples": measured["examples"]})
             print(f"{gain:9.1f}{measured['proposals']:11d}{measured['per_1000_words']:16.2f}")
         summary["control"] = controls
+
+    if args.ocr_cache is not None:
+        ocr_controls = []
+        print(f"\nOCR control: proposals on recognised text from {args.ocr_cache}")
+        header = f"{'min_gain':>9}{'proposals':>11}{'per 1000 words':>16}{'on a misread':>14}{'on doubtful':>13}"
+        print(header)
+        print("-" * len(header))
+        for gain in gains:
+            measured = ocr_rate(args.ocr_cache, GrammarChecker(lm, GrammarSettings(min_gain=gain, skip_doubtful=not args.no_skip_doubtful)))
+            ocr_controls.append({"min_gain": gain, **measured})
+            print(f"{gain:9.1f}{measured['proposals']:11d}{measured['per_1000_words']:16.2f}"
+                  f"{measured['on_a_misread_word']:14d}{measured['on_a_doubtful_word']:13d}")
+        summary["ocr_control"] = ocr_controls
     (args.output_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(f"\nWrote {args.output_dir / 'summary.json'}")
     return 0

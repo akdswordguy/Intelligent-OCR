@@ -150,6 +150,20 @@ reported result depends on.
   minutes.** `outputs/evaluation/onnx_benchmark_20261211/summary.json`;
   benchmark lines are the first 50 of validation and are easy (1.00% CER
   against 3.22% full), so only the comparison is meaningful.
+- **Grammar pass by confusion set is on** (2026-12-11,
+  `src/application/grammar.py`, `GRAMMAR_ENABLED = True`,
+  `GRAMMAR_MIN_GAIN = 8.0`, third highlight colour, tracked change like
+  spelling). 36 groups / 84 words; candidates come from the fixed list, never
+  the lexicon, so it can never rewrite a name. Measured three ways
+  (`outputs/evaluation/grammar_v1_20261211/`): hand-built 50-line set 15 of 36
+  errors fixed with 0 damage; 16,095 words of correct transcripts 0 proposals;
+  3,601 words of v5 OCR output 0 proposals. **The hand-built set alone
+  recommended gain 4.0 and would have been wrong** - it holds only 14 correct
+  lines, so it cannot see a false-alarm rate; the corpora can, and at 4.0 found
+  9 false alarms and 3 proposals sitting on misread words. `GRAMMAR_SKIP_DOUBTFUL`
+  never judges a word the OCR doubts; it changes nothing at 8.0 and is there for
+  if the threshold moves. Recall of 41.7% is optimistic by construction - see
+  the method note in `docs/IMPROVEMENT_PLAN.md`.
 - **Post-correction buys little once the recogniser is good** - a cross-phase
   finding, recorded in `docs/IMPROVEMENT_PLAN.md`. LM rescoring gained 1.05 WER
   points on IAM with v2, 0.06 on school val with v4, and B2 gained 0.08 on

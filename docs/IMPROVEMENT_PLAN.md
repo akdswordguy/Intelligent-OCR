@@ -713,6 +713,40 @@ clean copy, and every change is accepted or rejected by the reader.
 
 
 
+### Method note (2026-12-11): a hand-built set cannot measure a false-alarm rate
+
+From tuning the grammar pass, and it applies to every suggestion pass here.
+
+`benchmarks/grammar_confusion_v1.csv` is 50 hand-written lines, 36 with a
+deliberate error and 14 correct. Read alone it recommended `min_gain = 4.0`:
+zero correct words changed, 66.7% of errors fixed, against 41.7% at 8.0. That
+recommendation was wrong, and two corpus controls showed why.
+
+| Threshold | Hand-built set | 16,095 words of correct transcripts | 3,601 words of real OCR output |
+|---|---|---|---|
+| 4.0 | 0 damage, 66.7% recall | 11 proposals (9 false alarms by hand) | 1.94 / 1,000 words, 3 of 7 on a misread word |
+| 8.0 | 0 damage, 41.7% recall | 0 proposals | 0 proposals |
+
+Three things worth carrying forward:
+
+1. **Fourteen control lines cannot show a false-alarm rate.** A hand-built set
+   measures what a pass *fixes*, because the errors are put there on purpose.
+   How often it fires when it should stay quiet is a property of ordinary
+   text, and needs a corpus of ordinary text.
+2. **For anything that runs on recognised text, the control must be recognised
+   text.** The transcript control put the rate at 0.68 per 1,000 words; real
+   OCR output put it at 1.94, nearly three times higher, because a misread
+   word can land inside the set of words the pass acts on. That failure -
+   `creative` read as `a active`, then a confident argument about the `a` -
+   does not exist in transcripts at all.
+3. **Recall from a self-built set is optimistic and should be labelled so.**
+   The same hand wrote the errors and chose the threshold, and a unit test
+   enforces that every error is reachable by construction.
+
+This is the same shape as the spelling pass's lesson, where the measurement
+that mattered was 74 hand-labelled proposals rather than the five that the
+OCR-output sample happened to contain.
+
 ### Cross-phase finding (2026-12-11): post-correction buys little once the recogniser is good
 
 Three separate attempts to recover accuracy *after* recognition were built and

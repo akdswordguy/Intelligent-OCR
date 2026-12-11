@@ -108,6 +108,43 @@ class CheckerTests(unittest.TestCase):
         self.assertIn(0, with_context)
         self.assertEqual(with_context[0].proposed, "there")
 
+    def test_a_word_the_ocr_doubts_is_not_judged(self) -> None:
+        """The pass asks "did the writer choose wrong?", which is unanswerable
+        when we are not sure what the writer wrote."""
+        words = ["Their", "are", "many", "reasons", "to", "study"]
+        self.assertIn(0, self.checker.suggest_words(words))
+        gated = self.checker.suggest_words(words, doubtful=[True, False, False, False, False, False])
+        self.assertNotIn(0, gated)
+
+    def test_the_gate_can_be_turned_off(self) -> None:
+        ungated = self.checker.with_settings(skip_doubtful=False)
+        words = ["Their", "are", "many", "reasons", "to", "study"]
+        found = ungated.suggest_words(words, doubtful=[True, False, False, False, False, False])
+        self.assertIn(0, found)
+
+    def test_a_confident_word_is_still_judged_when_a_neighbour_is_doubtful(self) -> None:
+        words = ["the", "students", "left", "there", "books"]
+        found = self.checker.suggest_words(words, doubtful=[True, False, False, False, False])
+        self.assertIn(3, found)
+        self.assertEqual(found[3].proposed, "their")
+
+    def test_suggest_line_takes_the_doubt_flags_from_the_line(self) -> None:
+        from src.inference.word_confidence import LineConfidence, WordConfidence
+
+        def word(text: str, doubtful: bool) -> WordConfidence:
+            return WordConfidence(text, 0.9, 0.9, (0, 0), (), doubtful)
+
+        confident = LineConfidence(
+            "Their are many reasons", -0.3,
+            tuple(word(w, False) for w in ("Their", "are", "many", "reasons")), (),
+        )
+        doubted = LineConfidence(
+            "Their are many reasons", -0.3,
+            (word("Their", True),) + tuple(word(w, False) for w in ("are", "many", "reasons")), (),
+        )
+        self.assertIn(0, self.checker.suggest_line(confident))
+        self.assertNotIn(0, self.checker.suggest_line(doubted))
+
     def test_the_reason_names_both_words_and_the_gain(self) -> None:
         reason = self.checker.suggest_text("Their are many reasons to study")[0].reason
         # The written word keeps the writer's capitalisation in the reason: the

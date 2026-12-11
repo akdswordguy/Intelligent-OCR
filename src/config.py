@@ -252,6 +252,19 @@ SPELLCHECK_LM = AUTOCORRECT_LM
 #      6.0      1 proposal  (0.06)                 - a false alarm
 #      8.0      0 proposals (0.00)
 #
+#   second control: v5's **OCR output** on school_notebooks val, 451 lines /
+#   3,601 words. The transcript control cannot see a misread word landing
+#   inside a confusion group, which is a worse failure than either error alone
+#   - the pass argues confidently about a word that was never written.
+#      4.0      3 proposals (0.83 per 1000 words), 0 on a misread word
+#      6.0      0 proposals (0.00)
+#      8.0      0 proposals (0.00)
+#   Without GRAMMAR_SKIP_DOUBTFUL those become 7 (1.94) and 1 (0.28), with
+#   **3 of the 7 sitting on a misread word** - "creative" read as "a active",
+#   then a proposal about the "a". The OCR-output rate at gain 4.0 is nearly
+#   three times the transcript rate (1.94 against 0.68), so the transcript
+#   control understates the risk on its own.
+#
 # **8.0 is chosen.** It is the lowest threshold with no damage on either
 # sample. The control is what decided it: on the 50-line set, 4.0 also shows
 # zero correct words changed, but that set has only 14 correct lines (~120
@@ -264,11 +277,21 @@ SPELLCHECK_LM = AUTOCORRECT_LM
 # the set was written by the same hand that chose the threshold.
 GRAMMAR_MIN_GAIN = 8.0
 GRAMMAR_MAX_ALTERNATIVES = 4
+# Never judge a word the recogniser is unsure it read. The pass asks "did the
+# writer choose the wrong word?", which is the wrong question when we do not
+# know what the writer wrote. Defence in depth: at GRAMMAR_MIN_GAIN = 8.0 the
+# pass makes no proposals on recognised text at all, so this changes nothing
+# today. It matters if the threshold is lowered or a retrain moves the
+# confidence calibration. Measured at gain 4.0, where it removes 4 of 7
+# proposals on school_notebooks val OCR output.
+GRAMMAR_SKIP_DOUBTFUL = True
 # The same LM as B2 and the spelling pass. Never an IAM-train LM: it partly
 # recalls IAM passages (IMPROVEMENT_PLAN Phase 3).
 GRAMMAR_LM = AUTOCORRECT_LM
-# Off until the measured numbers justify it; see FINAL_APP_SPEC.
-GRAMMAR_ENABLED = False
+# On since 2026-12-11: at gain 8.0 the pass makes zero proposals on 16,095
+# words of correct transcripts and zero on 3,601 words of real OCR output,
+# while fixing 15 of 36 errors on the hand-built set with no damage.
+GRAMMAR_ENABLED = True
 
 
 # Phase 2 training recipe (docs/IMPROVEMENT_PLAN.md section 4). Training and

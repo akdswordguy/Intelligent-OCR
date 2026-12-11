@@ -42,7 +42,7 @@ from dataclasses import dataclass, replace
 
 from src.application.autocorrect import match_case, split_affixes
 from src.application.review import Suggestion
-from src.config import GRAMMAR_MAX_ALTERNATIVES, GRAMMAR_MIN_GAIN
+from src.config import GRAMMAR_MAX_ALTERNATIVES, GRAMMAR_MIN_GAIN, GRAMMAR_SKIP_DOUBTFUL
 from src.inference.word_confidence import LineConfidence
 from src.lm.ngram import tokenize
 
@@ -136,6 +136,23 @@ class GrammarSettings:
     max_alternatives: int = GRAMMAR_MAX_ALTERNATIVES
     """Most members of a group to score; groups are small, this is a guard, not a tuning knob."""
 
+    skip_doubtful: bool = GRAMMAR_SKIP_DOUBTFUL
+    """Never judge a word the recogniser is unsure it read correctly.
+
+    This pass's premise is "the writer chose the wrong word". When the OCR is
+    doubtful, that premise is unsound - we do not know what the writer wrote,
+    so arguing about which of two words belongs is answering the wrong
+    question. The failure it prevents is real and was measured: at a lower
+    threshold, 3 of 7 proposals on recognised text sat on a **misread** word,
+    including ``creative`` read as ``a active``, where the ``a`` the pass then
+    reasoned about was never on the page.
+
+    It is defence in depth, not a tuning knob. At the shipped threshold the
+    pass makes no proposals on recognised text at all, so this changes nothing
+    today; it matters if the threshold is ever lowered or a retrain moves the
+    confidence calibration.
+    """
+
 
 class GrammarChecker:
     """Proposes a different member of a word's confusion set when context prefers it."""
@@ -158,15 +175,22 @@ class GrammarChecker:
         words: Sequence[str],
         before: Sequence[str] = (),
         after: Sequence[str] = (),
+        doubtful: Sequence[bool] = (),
     ) -> dict[int, Suggestion]:
         """Grammar proposals by word index for one line.
 
         ``before`` and ``after`` are the neighbouring lines' words, so a word at
         a line edge is still judged in its sentence's context - which matters
         more here than for spelling, because agreement reaches across the break.
+
+        ``doubtful`` marks words the recogniser is unsure of; with
+        ``skip_doubtful`` they are left alone. Pass it whenever it is known -
+        ``suggest_line`` and ``suggest_page`` take it from the recognised line.
         """
         suggestions: dict[int, Suggestion] = {}
         for index, word in enumerate(words):
+            if self.settings.skip_doubtful and index < len(doubtful) and doubtful[index]:
+                continue
             options = self.alternatives_for(word)
             if not options:
                 continue
@@ -193,8 +217,11 @@ class GrammarChecker:
         return suggestions
 
     def suggest_line(self, line: LineConfidence) -> dict[int, Suggestion]:
-        """The same proposals for a recognised line; OCR confidences are ignored."""
-        return self.suggest_words([word.word for word in line.words])
+        """The same proposals for a recognised line, skipping words the OCR doubts."""
+        return self.suggest_words(
+            [word.word for word in line.words],
+            doubtful=[word.doubtful for word in line.words],
+        )
 
     def suggest_page(self, lines: Sequence[LineConfidence | None]) -> dict[int, dict[int, Suggestion]]:
         """Proposals for a whole page, by line index then word index.
@@ -209,7 +236,10 @@ class GrammarChecker:
                 continue
             before = _words_of(lines[position - 1]) if position else ()
             after = _words_of(lines[position + 1]) if position + 1 < len(lines) else ()
-            found = self.suggest_words([word.word for word in line.words], before, after)
+            found = self.suggest_words(
+                [word.word for word in line.words], before, after,
+                doubtful=[word.doubtful for word in line.words],
+            )
             if found:
                 page[position] = found
         return page
