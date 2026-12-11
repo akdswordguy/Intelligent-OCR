@@ -127,26 +127,32 @@ DOUBTFUL_FIRST_WORD_THRESHOLD = 0.40
 DOUBTFUL_WORD_THRESHOLD = 0.26
 
 
-# B2 auto-correct (src/application/autocorrect.py). Tuned on school_notebooks
-# **val** (451 lines, stage1_v4_20261125, beam4_suppress, WikiText-103 LM):
-# CER 7.87% unchanged, WER 19.55% -> 19.41%, 14 edits of which 4 helpful,
-# 0 harmful, 10 neutral
-# (outputs/evaluation/autocorrect_school_val_v4_20261127/sweep.json).
-# The ceiling is what keeps it safe: only words the recogniser is under 30%
-# sure of are candidates at all. Raising it to 0.40 already costs harmful
-# edits. Retune after any retrain, like the B1 thresholds above.
+# B2 auto-correct (src/application/autocorrect.py). **Retuned for v5 on
+# 2026-12-11** on school_notebooks val (451 lines, stage1_v5_20261210,
+# beam4_suppress, WikiText-103 LM):
+# CER 6.33% -> 6.31%, WER 16.59% -> 16.51%, 12 edits of which 3 helpful,
+# **0 harmful**, 9 neutral
+# (outputs/evaluation/autocorrect_school_val_v5_20261211/sweep.json).
 #
-# **STALE as of 2026-12-11:** these are v4's numbers, and APP_CHECKPOINT is now
-# v5. B1 above was retuned for v5; B2 and the writer-spelling pass below were
-# not. They are gated on OCR confidence, which v5 calibrates differently, so
-# the edit counts above no longer describe what the app will do. The commands
-# are in docs/REAL_WORLD_PLAN.md step 3. Nothing in the sealed test run
-# (step 4) touches either pass - both evaluators score raw OCR - so this does
-# not affect the reported test metrics.
-AUTOCORRECT_CONFIDENCE_CEILING = 0.30
-AUTOCORRECT_MIN_GAIN = 2.0
+# v4's settings (ceiling 0.30, gain 2.0, length 4) **fail the gate on v5**:
+# they give CER 6.33% -> 6.34% (up) with 4 helpful against 4 harmful edits.
+# v5 is better calibrated, so a 0.30 ceiling now admits words it reads
+# correctly. The ceiling is what keeps this pass safe: only words the
+# recogniser is under 20% sure of are candidates at all.
+#
+# Edit distance stays 1. Distance 2 was swept and is uniformly worse - it
+# raises CER at every ceiling and adds harmful edits.
+#
+# **Be honest about the size of this effect.** 3 helpful edits in 451 lines is
+# 0.08 WER points. B2 passes its gate (lowers WER, does not raise CER, no
+# harmful edits) but it is close to a no-op on v5, because a more accurate
+# recogniser leaves fewer low-confidence words to repair. It is kept because
+# it is free at inference time and cannot now do damage, not because it moves
+# the headline numbers. Retune after any retrain, like the B1 thresholds.
+AUTOCORRECT_CONFIDENCE_CEILING = 0.20
+AUTOCORRECT_MIN_GAIN = 3.0
 AUTOCORRECT_MAX_EDIT_DISTANCE = 1
-AUTOCORRECT_MIN_LENGTH = 4
+AUTOCORRECT_MIN_LENGTH = 6
 AUTOCORRECT_LEXICON_SIZE = 50_000
 # For real documents, prefer WikiText alone: the IAM-train LM partly recalls
 # IAM passages (IMPROVEMENT_PLAN Phase 3).
@@ -163,7 +169,31 @@ AUTOCORRECT_LM = PROJECT_ROOT / "outputs" / "lm" / "wikitext103_3gram_20261027"
 # own mistakes, so fixing one *raises* WER. Measured instead by
 # scripts/evaluate_spellcheck.py as spelling errors fixed vs correct words
 # wrongly changed, on a hand-checked sample. See docs/IMPROVEMENT_PLAN.md.
-SPELLCHECK_MIN_GAIN = 3.0
+#
+# **MIN_GAIN raised from 3.0 to 10.0 on 2026-12-11**, the one real change this
+# retune produced. Two independent samples agree on it:
+#
+# - On v5's OCR output (school_notebooks val, 451 lines) gain 3.0 proposed 20
+#   edits, of which 5 concerned writer spelling: **1 correct, 4 misleading** -
+#   a different real word from the one the writer meant. Four of those five
+#   were word fragments or truncations ("duate" of "graduate", "factured" of
+#   "manufactured", "healths" for "health", "legaly" for "legally"), exactly
+#   the failure this pass is most prone to. At gain 10.0 all four are gone and
+#   the one correct fix survives: **1 fixed, 0 misleading, precision 100%**
+#   (outputs/evaluation/spellcheck_school_val_v5_20261211{,_gain10}/).
+# - Rule-fitting on five examples proves nothing, so the threshold was checked
+#   against the **74 hand-labelled reference-source proposals** from 2026-12-10
+#   (64 fixed / 10 misleading at gain 3.0). There it keeps **43 fixed against
+#   1 misleading, precision 86.5% -> 97.7%**, at the cost of 21 of the 64
+#   fixes. Gain 12.0 reaches 25 / 0, which buys the last misleading proposal
+#   for 18 more lost fixes - not worth it.
+#
+# The trade is deliberate and matches B1's: a misleading suggestion is worse
+# than a missed one, because it reads as if it belonged and the user has no
+# reason to doubt it. Note that the **reference-source measurement does not
+# depend on the checkpoint** - it proposes over the transcripts - so the 2026-12-10
+# figures were never stale; only the OCR-source behaviour needed re-measuring.
+SPELLCHECK_MIN_GAIN = 10.0
 SPELLCHECK_MAX_EDIT_DISTANCE = 1
 # Five, not B2's four: at four letters the words that reach this pass are
 # mostly fragments of a word broken over two lines ("gies" of "technolo-gies")

@@ -80,7 +80,13 @@ class CorrectorTests(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         build(CORPUS * 6 + RARE, Path(cls.tmp.name) / "lm", min_word_count=2, min_trigram_count=1, buckets=2)
         cls.lm = NGramLM(Path(cls.tmp.name) / "lm", mmap=False)
-        cls.corrector = Autocorrector(cls.lm, AutocorrectSettings(min_gain=0.0, lexicon_size=5000))
+        # min_length and confidence_ceiling are pinned, not inherited from
+        # src/config.py: those are retuned for every checkpoint (they moved to
+        # 6 and 0.20 for v5), while these fixtures deliberately use five-letter
+        # words like "plont". The behaviour under test is the engine's, not the
+        # shipped threshold's - test_shipped_defaults below covers that.
+        cls.corrector = Autocorrector(cls.lm, AutocorrectSettings(
+            min_gain=0.0, lexicon_size=5000, min_length=4, confidence_ceiling=0.30))
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -110,7 +116,8 @@ class CorrectorTests(unittest.TestCase):
         self.assertEqual(self.why(["pollen", "different"], 0), "a known word")
 
     def test_a_user_dictionary_word_is_protected(self):
-        corrector = Autocorrector(self.lm, AutocorrectSettings(min_gain=0.0), user_dictionary=["Swordguy"])
+        corrector = Autocorrector(self.lm, AutocorrectSettings(min_gain=0.0, min_length=4),
+                                  user_dictionary=["Swordguy"])
         self.assertEqual(corrector.protection("swordguy", 0, 0.1), "in the user dictionary")
 
     def test_an_unknown_lower_case_word_at_the_line_start_is_not_protected(self):
@@ -131,7 +138,7 @@ class CorrectorTests(unittest.TestCase):
 
     def test_turning_protection_off_corrects_the_name(self):
         corrector = Autocorrector(self.lm, AutocorrectSettings(
-            min_gain=0.0, protect_capitalised=False, protect_all_caps=False))
+            min_gain=0.0, protect_capitalised=False, protect_all_caps=False, min_length=4))
         suggestions = corrector.suggest_line(line(["the", "Plont", "is", "different"]))
         self.assertEqual(suggestions[1].proposed, "Plant")
 
@@ -171,5 +178,31 @@ class CorrectorTests(unittest.TestCase):
             self.corrector.with_settings(lexicon_size=10)
 
 
-if __name__ == "__main__":
+
+
+class ShippedDefaultTests(unittest.TestCase):
+    """The v5 retune's values (2026-12-11), so a later edit cannot move them quietly."""
+
+    def test_shipped_defaults(self):
+        from src.config import (
+            AUTOCORRECT_CONFIDENCE_CEILING, AUTOCORRECT_MAX_EDIT_DISTANCE,
+            AUTOCORRECT_MIN_GAIN, AUTOCORRECT_MIN_LENGTH, SPELLCHECK_MIN_GAIN,
+        )
+        settings = AutocorrectSettings()
+        self.assertEqual(settings.confidence_ceiling, AUTOCORRECT_CONFIDENCE_CEILING)
+        self.assertEqual(settings.min_gain, AUTOCORRECT_MIN_GAIN)
+        self.assertEqual(settings.min_length, AUTOCORRECT_MIN_LENGTH)
+        # Retuned for stage1_v5_20261210 on school_notebooks val: 3 helpful, 0
+        # harmful edits. v4's 0.30 / 2.0 / 4 raised CER on v5.
+        self.assertEqual(AUTOCORRECT_CONFIDENCE_CEILING, 0.20)
+        self.assertEqual(AUTOCORRECT_MIN_GAIN, 3.0)
+        self.assertEqual(AUTOCORRECT_MIN_LENGTH, 6)
+        # Distance 2 was swept and is uniformly worse.
+        self.assertEqual(AUTOCORRECT_MAX_EDIT_DISTANCE, 1)
+        # The writer-spelling pass: 10.0, not 3.0 - 97.7% precision against
+        # 86.5% on the 74 hand-labelled reference proposals.
+        self.assertEqual(SPELLCHECK_MIN_GAIN, 10.0)
+
+
+if __name__ == "__main__":  # pragma: no cover
     unittest.main()
