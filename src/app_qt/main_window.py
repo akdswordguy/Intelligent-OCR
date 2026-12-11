@@ -891,7 +891,19 @@ def run(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Intelligent OCR")
     parser.add_argument("file", nargs="?", type=Path, help="A picture or PDF to open at startup.")
     parser.add_argument("--dev", action="store_true", help="Show the developer menu and confidence figures.")
+    parser.add_argument("--selftest", action="store_true",
+                        help="Check this build end to end and exit, without opening a window.")
+    parser.add_argument("--report", type=Path, help="Where --selftest writes its report.")
+    parser.add_argument("--image", type=Path, help="A line crop for --selftest to read.")
+    parser.add_argument("--expect", help="The text --selftest should read from --image.")
     args = parser.parse_args(argv)
+
+    if args.selftest:
+        # Before QApplication: a self-test must not need a display, so it can
+        # run over a remote session or in a build pipeline.
+        from src.app_qt.selftest import run_selftest
+
+        return run_selftest(args.report, args.image, args.expect)
 
     app = QApplication(sys.argv[:1])
     app.setStyleSheet(stylesheet())

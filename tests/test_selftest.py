@@ -1,0 +1,120 @@
+"""The build self-test: it must report, not crash, and never claim a false pass.
+
+A packaged windowed app has no console, so this report file is the only way to
+tell from outside whether a build is sound. That makes its failure behaviour the
+important part: a missing model, a broken import or an unexpected exception all
+have to come back as ``ok: false`` with a readable reason, because an exception
+that escapes would leave no report at all and look like a crash of the app.
+
+These tests never load the real checkpoint - they stop the run at the asset
+check by pointing the cache somewhere empty, or stub what comes after.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from src.app_qt.selftest import run_selftest  # noqa: E402
+
+
+class ReportTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._dir = tempfile.TemporaryDirectory(prefix="ocr_selftest_")
+        self.folder = Path(self._dir.name).resolve()
+        self.report = self.folder / "report.json"
+
+    def tearDown(self) -> None:
+        os.environ.pop("INTELLIGENT_OCR_CACHE", None)
+        os.environ.pop("INTELLIGENT_OCR_ROOT", None)
+        self._dir.cleanup()
+
+    def _isolate(self) -> None:
+        """Point both lookup places at empty folders, so no model is found."""
+        os.environ["INTELLIGENT_OCR_CACHE"] = str(self.folder / "cache")
+        os.environ["INTELLIGENT_OCR_ROOT"] = str(self.folder / "root")
+        import importlib
+
+        importlib.reload(importlib.import_module("src.config"))
+
+    def test_a_missing_model_fails_and_says_where_it_looked(self) -> None:
+        self._isolate()
+        code = run_selftest(self.report, None, None)
+        self.assertEqual(code, 1)
+        result = json.loads(self.report.read_text(encoding="utf-8"))
+        self.assertFalse(result["ok"])
+        failed = [check for check in result["checks"] if not check["ok"]]
+        self.assertTrue(failed, result["checks"])
+        self.assertIn("absent", str(failed[0]["detail"]))
+        self.assertIn(str(self.folder / "cache"), str(failed[0]["detail"]))
+
+    def test_it_stops_at_the_missing_asset_rather_than_importing_torch(self) -> None:
+        """Loading a 1.5 GB checkpoint that is not there is not a useful next step."""
+        self._isolate()
+        run_selftest(self.report, None, None)
+        names = [check["check"] for check in json.loads(self.report.read_text())["checks"]]
+        self.assertNotIn("torch", names)
+        self.assertNotIn("checkpoint loaded", names)
+
+    def test_the_report_records_what_kind_of_build_it_is(self) -> None:
+        self._isolate()
+        run_selftest(self.report, None, None)
+        result = json.loads(self.report.read_text(encoding="utf-8"))
+        self.assertIn("frozen", result)
+        self.assertIn("platform", result)
+        self.assertEqual(result["frozen"], bool(getattr(sys, "frozen", False)))
+
+    def test_an_unexpected_failure_is_reported_not_raised(self) -> None:
+        """Otherwise a broken build leaves no report and looks like a crash."""
+        import src.app_qt.model_store as model_store
+
+        original = model_store.load_manifest
+        model_store.load_manifest = lambda *a, **k: (_ for _ in ()).throw(ValueError("boom"))
+        try:
+            code = run_selftest(self.report, None, None)
+        finally:
+            model_store.load_manifest = original
+        self.assertEqual(code, 1)
+        result = json.loads(self.report.read_text(encoding="utf-8"))
+        self.assertFalse(result["ok"])
+        self.assertIn("boom", json.dumps(result))
+
+    def test_it_works_with_no_report_file_asked_for(self) -> None:
+        self._isolate()
+        self.assertEqual(run_selftest(None, None, None), 1)
+        self.assertFalse(self.report.exists())
+
+
+class CommandLineTests(unittest.TestCase):
+    """--selftest must not need a display, so it runs before QApplication."""
+
+    def test_the_flag_is_accepted_and_does_not_open_a_window(self) -> None:
+        import subprocess
+
+        folder = Path(tempfile.mkdtemp(prefix="ocr_selftest_cli_")).resolve()
+        report = folder / "r.json"
+        result = subprocess.run(
+            [sys.executable, "scripts/run_app.py", "--selftest", "--report", str(report)],
+            cwd=str(PROJECT_ROOT), capture_output=True, text=True,
+            env={**os.environ,
+                 "INTELLIGENT_OCR_CACHE": str(folder / "cache"),
+                 "INTELLIGENT_OCR_ROOT": str(folder / "root"),
+                 # No display at all: not even the offscreen plugin is allowed,
+                 # which is the point - a self-test runs where there is no GUI.
+                 "QT_QPA_PLATFORM": "minimal"},
+        )
+        self.assertTrue(report.is_file(), result.stderr[-800:])
+        self.assertFalse(json.loads(report.read_text(encoding="utf-8"))["ok"])
+        self.assertEqual(result.returncode, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
