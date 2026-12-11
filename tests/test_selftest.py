@@ -116,5 +116,25 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
 
 
+class BundleSafetyTests(unittest.TestCase):
+    """The self-test must not need anything the bundle excludes.
+
+    It failed in the first working build for exactly this reason: it imported
+    src.metrics for a CER figure, src.metrics imports jiwer, and jiwer is
+    excluded because the app never scores anything. A self-test that cannot run
+    in the build it is testing is worse than none.
+    """
+
+    def test_it_does_not_import_the_metrics_stack(self) -> None:
+        import subprocess
+
+        code = (
+            "import sys; import src.app_qt.selftest;"
+            " sys.exit(1 if {'jiwer', 'pandas'} & set(sys.modules) else 0)"
+        )
+        result = subprocess.run([sys.executable, "-c", code], cwd=str(PROJECT_ROOT))
+        self.assertEqual(result.returncode, 0, "the self-test imported an excluded module")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -97,13 +97,18 @@ def run_selftest(report: Path | None, image: Path | None, expect: str | None) ->
         record("read a line", True, {"text": text, "seconds": seconds})
 
         if expect is not None:
-            from src.metrics import compute_cer_wer
+            # difflib, not src.metrics: that imports jiwer, which the bundle
+            # excludes because the app never scores anything. Pulling a metrics
+            # library into a 712 MB release for one self-test line would be the
+            # wrong trade - and this very check is how that was found out.
+            from difflib import SequenceMatcher
 
-            # The project's own metric, so a near miss is reported the way every
-            # other number in the project is rather than as a bare mismatch.
-            error, _ = compute_cer_wer([expect], [text])
+            similarity = SequenceMatcher(a=expect.strip(), b=text.strip()).ratio()
             record("matches the expected text", text.strip() == expect.strip(),
-                   {"read": text, "expected": expect, "cer": round(error, 4)})
+                   {"read": text, "expected": expect,
+                    "similarity": round(similarity, 4),
+                    "note": "exact match is the verdict; similarity is difflib, "
+                            "not the project's CER"})
 
         from PySide6 import QtCore
 
