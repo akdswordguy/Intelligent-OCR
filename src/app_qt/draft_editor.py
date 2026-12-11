@@ -53,8 +53,8 @@ from src.application.review import (
     issue_summary,
     line_segments,
     next_issue,
+    style_for,
 )
-from src.application.review_editor import style_for
 
 
 def _format(style: str | None) -> QTextCharFormat:

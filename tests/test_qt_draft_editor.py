@@ -315,5 +315,29 @@ class DraftEditorTests(unittest.TestCase):
         self.assertNotIn("word choice", self.editor.summary())
 
 
+class ImportTests(unittest.TestCase):
+    """The Qt app must not drag a Tkinter GUI in behind it."""
+
+    def test_the_draft_editor_does_not_import_tkinter(self) -> None:
+        """style_for used to live in the Tk review editor; importing it cost all of Tk.
+
+        It matters for packaging: the PyInstaller spec excludes tkinter, and an
+        exclude that is not true of the code is a build that fails or a bundle
+        tens of megabytes larger than it needs to be.
+        """
+        import subprocess
+        import sys
+
+        code = (
+            "import sys; import src.app_qt.draft_editor, src.app_qt.main_window;"
+            " sys.exit(1 if 'tkinter' in sys.modules else 0)"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code], cwd=str(PROJECT_ROOT),
+            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+        )
+        self.assertEqual(result.returncode, 0, "the Qt app imported tkinter")
+
+
 if __name__ == "__main__":
     unittest.main()

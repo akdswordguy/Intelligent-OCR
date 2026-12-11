@@ -34,6 +34,22 @@ class ManifestTests(unittest.TestCase):
         self.assertTrue(any("lm" in path for path in installs), installs)
         self.assertIsInstance(base_url, str)
 
+    def test_the_manifest_is_looked_for_inside_a_frozen_bundle(self) -> None:
+        """Beside the executable is where the *model* goes; the manifest is code."""
+        import sys
+
+        sys.frozen = True
+        sys._MEIPASS = str(PROJECT_ROOT / "unpacked")
+        try:
+            self.assertEqual(
+                model_store.manifest_path(),
+                PROJECT_ROOT / "unpacked" / "packaging" / "assets.json",
+            )
+        finally:
+            del sys.frozen
+            del sys._MEIPASS
+        self.assertEqual(model_store.manifest_path(), model_store.MANIFEST)
+
     def test_an_asset_describes_itself_in_megabytes(self) -> None:
         asset = Asset("the handwriting model", "outputs/x", "x.zip", "abc", 1_544_000_000)
         self.assertEqual(asset.label, "the handwriting model (1,544 MB)")

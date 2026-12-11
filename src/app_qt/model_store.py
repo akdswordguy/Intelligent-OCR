@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 import tempfile
 import urllib.error
 import urllib.request
@@ -37,7 +38,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
-MANIFEST = Path(__file__).resolve().parents[2] / "packaging" / "assets.json"
 MARKER = ".asset.json"  # written inside an installed asset: what it is and its hash
 CHUNK = 1 << 20  # 1 MiB: big enough that progress is cheap, small enough to feel live
 
@@ -59,9 +59,25 @@ class Asset:
         return f"{self.name} ({self.bytes / 1e6:,.0f} MB)"
 
 
-def load_manifest(path: Path = MANIFEST) -> tuple[str, list[Asset]]:
+def manifest_path() -> Path:
+    """Where ``assets.json`` is, in a checkout and in a frozen build.
+
+    In a build it is a data file inside the bundle (``sys._MEIPASS``), not beside
+    the executable: it belongs to the app's version, unlike the model, which is
+    data the user keeps.
+    """
+    if getattr(sys, "frozen", False):
+        base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+        return base / "packaging" / "assets.json"
+    return Path(__file__).resolve().parents[2] / "packaging" / "assets.json"
+
+
+MANIFEST = manifest_path()
+
+
+def load_manifest(path: Path | None = None) -> tuple[str, list[Asset]]:
     """The publishing base URL and the assets, from ``packaging/assets.json``."""
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    data = json.loads(Path(path or manifest_path()).read_text(encoding="utf-8"))
     assets = [Asset(**entry) for entry in data["assets"]]
     return data.get("base_url", ""), assets
 

@@ -457,6 +457,31 @@ def explain(word: ReviewWord) -> str:
     return proposal.reason if proposal is not None else ""
 
 
+STYLE_TAGS = ("doubtful", "suggested", "spelling", "grammar", "edited")
+
+
+def style_for(word: ReviewWord) -> str | None:
+    """The one highlight a word gets, in order of precedence.
+
+    OCR uncertainty outranks everything: if we are not sure what the word
+    *says*, how it is spelled or whether it is the right word comes second.
+    Spelling outranks grammar for the same reason one step down - a word that
+    is not a word is a bigger problem than a word in the wrong place. In
+    practice the two never collide, because the spelling pass only acts on
+    words no lexicon holds and the grammar pass only on a fixed list of very
+    common ones.
+    """
+    if word.status == PENDING:
+        return "suggested" if word.suggestion is not None else "doubtful"
+    if word.spelling is not None and word.spelling_status in (PENDING, ACCEPTED):
+        return "spelling"
+    if word.grammar is not None and word.grammar_status in (PENDING, ACCEPTED):
+        return "grammar"
+    if word.status in (EDITED, REPLACED):
+        return "edited"
+    return None
+
+
 def rendered_text(lines: Sequence[tuple[str, bool]], words: Sequence[ReviewWord], view: str = EXACT) -> str:
     """One page's text in ``view``: raw line texts with every review word's reading substituted.
 

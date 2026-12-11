@@ -30,6 +30,8 @@ from pathlib import Path
 from tkinter import simpledialog, ttk
 
 from src.application.review import (
+    STYLE_TAGS,
+    style_for,
     ACCEPTED,
     EDITED,
     EXACT,
@@ -46,29 +48,11 @@ from src.application.review import (
     reject_all,
 )
 
-STYLE_TAGS = ("doubtful", "suggested", "spelling", "grammar", "edited")
-
-
-def style_for(word: ReviewWord) -> str | None:
-    """The one highlight a word gets, in order of precedence.
-
-    OCR uncertainty outranks everything: if we are not sure what the word
-    *says*, how it is spelled or whether it is the right word comes second.
-    Spelling outranks grammar for the same reason one step down - a word that
-    is not a word is a bigger problem than a word in the wrong place. In
-    practice the two never collide, because the spelling pass only acts on
-    words no lexicon holds and the grammar pass only on a fixed list of very
-    common ones.
-    """
-    if word.status == PENDING:
-        return "suggested" if word.suggestion is not None else "doubtful"
-    if word.spelling is not None and word.spelling_status in (PENDING, ACCEPTED):
-        return "spelling"
-    if word.grammar is not None and word.grammar_status in (PENDING, ACCEPTED):
-        return "grammar"
-    if word.status in (EDITED, REPLACED):
-        return "edited"
-    return None
+# STYLE_TAGS and style_for live in src.application.review, which imports no GUI
+# toolkit. They used to live here, and importing them from a Tkinter module was
+# enough to pull all of Tkinter into the Qt app. They are re-exported for the
+# code that still asks this module for them.
+__all__ = ["STYLE_TAGS", "ReviewEditor", "style_for"]
 
 
 class ReviewEditor(ttk.Frame):
