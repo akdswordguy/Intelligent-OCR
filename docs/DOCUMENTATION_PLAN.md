@@ -89,8 +89,17 @@ decisions were made on validation only.
 
 ## 5. Fill-in order
 
-0. **Blocking, before any of the below: retune B2 and the writer-spelling pass
-   against v5.** Both are still tuned against v4/v3 and are marked stale in
+0. **DONE 2026-12-11 - no longer blocking.** B2: ceiling 0.20, gain 3.0,
+   length 6 (CER 6.33% -> 6.31%, WER 16.59% -> 16.51%, 3 helpful and 0 harmful
+   edits). Writer spelling: `SPELLCHECK_MIN_GAIN` 3.0 -> 10.0 (precision 86.5%
+   -> 97.7% on the 74 hand-labelled reference proposals, 43 fixes kept of 64).
+   The staleness note in `src/config.py` is gone and `ShippedDefaultTests`
+   pins both. Sections 4 and 6 can now describe the two passes honestly; what
+   still blocks them is the UI pass, not these numbers. The original text of
+   this item follows, for the record.
+
+   ~~Blocking, before any of the below: retune B2 and the writer-spelling pass
+   against v5.~~ Both were tuned against v4/v3 and were marked stale in
    `src/config.py`. They are **user-facing** - sections 4 and 6 describe them
    to the reader ("purple = a suspected spelling slip", "two correction
    passes") - so the README cannot describe them honestly until the numbers

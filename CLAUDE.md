@@ -103,9 +103,10 @@ reported result depends on.
   than a miss, because the draft is editable and read anyway. The `doubtful`
   rule (50.4% caught at 3.7% flagged) is the preferred rule for the UI phase
   and needs a third threshold `low_confidence_flags` does not take.
-  **B2 and the writer-spelling pass are NOT retuned for v5** - they still
-  carry v4/v3 numbers and are marked stale in `src/config.py`. Doing so is
-  item 0 of `docs/DOCUMENTATION_PLAN.md`'s fill-in order, blocking the README.
+  **B2 and the writer-spelling pass are retuned for v5** (2026-12-11), so
+  nothing in `src/config.py` is stale any more. B2: ceiling 0.20, gain 3.0,
+  length 6. Writer spelling: gain **10.0**, raised from 3.0. Details in the
+  two bullets below.
 - Previous app checkpoint, historical: `stage1_v3_20261121/best_model`
   (epoch 10, peak LR 1e-5), full validation CER 3.10% / WER 7.93%
   (strict 3.23% / 8.33%), B1 at 0.61 / 0.50. Still the best IAM checkpoint,
@@ -142,9 +143,18 @@ reported result depends on.
   is the shared scoring rule; `scripts/rescore_nbest.py` now takes any dataset
   and `scripts/evaluate_realworld.py` takes `--nbest`/`--rescore-lm`.
 - **B2 auto-correct exists and is measured** (`src/application/autocorrect.py`,
-  `scripts/evaluate_autocorrect.py`, thresholds in `src/config.py`). On
-  school_notebooks val: CER unchanged 7.87%, WER 19.55% → 19.41%, 0 harmful
-  edits of 14. Retune the thresholds after any retrain, like B1's.
+  `scripts/evaluate_autocorrect.py`, thresholds in `src/config.py`).
+  **Retuned for v5 on 2026-12-11**: ceiling 0.20, gain 3.0, distance 1,
+  length 6. school_notebooks val, 451 lines: CER 6.33% → 6.31%, WER
+  16.59% → 16.51%, 12 edits of which 3 helpful, **0 harmful**, 9 neutral
+  (`outputs/evaluation/autocorrect_school_val_v5_20261211/sweep.json`).
+  v4's settings **fail the gate on v5** - CER rises to 6.34% with 4 helpful
+  against 4 harmful - because v5 is better calibrated and a 0.30 ceiling now
+  admits words it reads correctly. Distance 2 is uniformly worse at every
+  ceiling. **The effect is tiny and should be described as such:** 3 helpful
+  edits in 451 lines is 0.08 WER points. B2 is kept because it is free and can
+  no longer do damage, not because it moves the headline numbers. Retune after
+  any retrain, like B1's.
 - **Writer-spelling correction is a second pass** (`src/application/spellcheck.py`,
   `scripts/evaluate_spellcheck.py`, thresholds in `src/config.py`). B2 is gated on
   OCR confidence, so it never sees a word the model read correctly and the writer
@@ -156,9 +166,28 @@ reported result depends on.
   mistakes - so it is measured as fixes vs damage on a hand-checked sample:
   school_notebooks val, 74 proposals over the reference lines, **64 correct, 10
   misleading** (a real word, not the writer's), 0 correctly spelled words changed
-  (`outputs/evaluation/spellcheck_school_val_20261210_v2/`). No gain threshold
-  separates the ten from the 64 - `evaluate_spellcheck.py --rule-search` shows
-  what each candidate rule costs - so they stay what they are: tracked changes.
+  (`outputs/evaluation/spellcheck_school_val_20261210_v2/`).
+  **Retuned for v5 on 2026-12-11: `SPELLCHECK_MIN_GAIN` 3.0 → 10.0**, which is
+  the one real change that retune produced. On v5's OCR output at gain 3.0,
+  five of 20 proposals concerned writer spelling and only **one was right**;
+  the other four offered a different real word ("duate" → "date" for
+  *graduate*, "factured" → "fractured" for *manufactured*, "healths" →
+  "healthy" for *health*, "legaly" → "legal" for *legally*) - mostly fragments
+  of a word split over a line break, the failure this pass is most prone to.
+  Gain 10.0 removes all four and keeps the one fix. Because fitting a rule to
+  five examples proves nothing, it was then checked against the **74
+  hand-labelled reference proposals**: precision 86.5% → **97.7%** (64/10 →
+  43/1), at the cost of 21 of the 64 fixes. Gain 12.0 reaches 25/0, buying the
+  last misleading proposal for 18 more lost fixes - not worth it.
+  (`outputs/evaluation/spellcheck_school_val_v5_20261211{,_gain10}/`.)
+  The earlier note here said no gain threshold separates the ten from the 64;
+  that was the wrong conclusion - 10.0 separates nine of the ten, and the
+  question was only ever what the lost fixes are worth. For a user-facing
+  suggestion they are worth less than the damage, as with B1.
+  **The reference-source measurement does not depend on the checkpoint** - it
+  proposes over the transcripts - so the 2026-12-10 figures were never stale;
+  only the OCR-source behaviour needed re-measuring. Every proposal remains a
+  tracked change: nothing is applied silently.
 - **v5 is trained and is the confirmed release model** (2026-12-11), but the
   app does not load it yet. `outputs/checkpoints/stage1_v5_20261210/best_model`,
   epoch 8 of 8, `--mix "iam=0.55,gnhk=0.20,school=0.10,synthetic=0.15"`,
