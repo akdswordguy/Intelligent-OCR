@@ -54,7 +54,7 @@ from src.application.review import (
 )
 
 READABLE = "Pictures and PDFs (*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.pdf)"
-START, READING, BOXES, DRAFT = 0, 1, 2, 3
+START, READING, BOXES, DRAFT, CAMERA = 0, 1, 2, 3, 4
 
 # A determinate bar is styled; the busy (indeterminate) one is left native,
 # because styling ::chunk breaks the busy animation into disconnected blocks.
@@ -134,6 +134,7 @@ class MainWindow(QMainWindow):
         self.screens.addWidget(self._reading_screen())
         self.screens.addWidget(self._boxes_screen())
         self.screens.addWidget(self._draft_screen())
+        self.screens.addWidget(self._camera_screen())
         self.setCentralWidget(self.screens)
         self._build_menu()
         self.screens.setCurrentIndex(START)
@@ -396,11 +397,53 @@ class MainWindow(QMainWindow):
         if path:
             self.set_source(Path(path))
 
+    def _camera_screen(self) -> QWidget:
+        """Built once, lazily wired: importing QtMultimedia is not free.
+
+        If the module is missing - a packaged build without the multimedia
+        plugins, say - the screen becomes a plain explanation rather than a
+        crash, and choosing a file still works.
+        """
+        try:
+            from src.app_qt.camera import CameraPane
+        except ImportError as error:  # no multimedia in this build
+            self.camera = None
+            self._camera_error = str(error)
+            return _label(
+                "This build has no camera support. Choose a picture or PDF instead.", "hint"
+            )
+        self._camera_error = ""
+        self.camera = CameraPane()
+        self.camera.captured.connect(self._on_captured)
+        self.camera.cancelled.connect(lambda: self.screens.setCurrentIndex(START))
+        self.camera.failed.connect(self._on_camera_failed)
+        return self.camera
+
     def take_picture(self) -> None:
-        QMessageBox.information(
-            self, "Take a picture",
-            "Camera capture is not wired up yet. Choose a picture or PDF for now.",
-        )
+        if self.camera is None:
+            QMessageBox.information(
+                self, "Take a picture",
+                "This build has no camera support. Choose a picture or PDF instead.",
+            )
+            return
+        from src.app_qt.camera import available_cameras
+
+        self.camera.refresh()
+        if not available_cameras():
+            QMessageBox.information(
+                self, "Take a picture",
+                "No camera was found. Choose a picture or PDF instead.",
+            )
+            return
+        self.screens.setCurrentIndex(CAMERA)
+
+    def _on_captured(self, path: Path) -> None:
+        """A picture was taken: treat it exactly like a file that was chosen."""
+        self.set_source(Path(path))
+
+    def _on_camera_failed(self, message: str) -> None:
+        QMessageBox.warning(self, "The camera", message)
+        self.screens.setCurrentIndex(START)
 
     def set_source(self, path: Path) -> None:
         self.source = Path(path)
