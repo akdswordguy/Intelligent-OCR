@@ -544,7 +544,8 @@ configuration, only when the user asks, through
 
 ### Step 4: the sealed test run (2026-12-11) - done, once
 
-v5 only, on the configuration frozen at commit `1053952b`
+v5 only, on the configuration frozen at commit `1053952b` (pre-rewrite hash;
+now `883ac0e5`, see `docs/HISTORY_REWRITE_20261211.md`)
 (`stage1_v5_20261210/best_model`, `beam4_suppress`, `autocontrast_grayscale`,
 B1 0.40 / 0.26). v3 and v4 were deliberately **not** run: spending a one-time
 reading on checkpoints that are not shipping buys nothing.

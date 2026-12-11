@@ -345,7 +345,8 @@ so it is the release model.
 
 ##### The sealed test run (2026-12-11), read once
 
-The configuration frozen at commit `1053952b`, v5 only, reported never used to
+The configuration frozen at commit `1053952b` (pre-rewrite hash; now `883ac0e5`,
+see `docs/HISTORY_REWRITE_20261211.md`), v5 only, reported never used to
 decide anything (CLAUDE.md hard rule 1). Separate table, as the plan requires:
 
 | Split | Lines | CER | WER | strict CER / WER |

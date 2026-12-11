@@ -187,7 +187,8 @@ reported result depends on.
   bio2 in v4. Anywhere still saying 0.35 is stale (REAL_WORLD_PLAN section 4
   is right).
 - **The sealed test run is done (2026-12-11), once, v5 only.** Frozen at commit
-  `1053952b`; reported, never used to decide anything.
+  `1053952b` (pre-rewrite hash; now `883ac0e5` - see
+  `docs/HISTORY_REWRITE_20261211.md`); reported, never used to decide anything.
   `outputs/evaluation/final_test_20261211/v5/iam_test` and
   `final_test_20261211_part2/v5/{school_notebooks_test,real_pages}` (the run was
   interrupted after the IAM half and resumed with `--skip iam`, so IAM test was
