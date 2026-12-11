@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+from PIL import Image  # noqa: E402
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -15,6 +16,8 @@ from src.application.grammar import (  # noqa: E402
     CONFUSION_INDEX, CONFUSION_SETS, GRAMMAR_SOURCE, GrammarChecker, GrammarSettings, _build_index,
 )
 from src.application.review import CLEAN, EXACT, ReviewWord, Suggestion, grammar_changes  # noqa: E402
+from src.application.mvp_pipeline import DocumentPage, LineRegion, recognize_page  # noqa: E402
+from src.inference.word_confidence import LineConfidence, WordConfidence  # noqa: E402
 from src.lm.ngram import NGramLM, build  # noqa: E402
 
 # Enough repetition that the LM has solid counts for the right readings.
@@ -252,6 +255,86 @@ class EvaluationSetTests(unittest.TestCase):
                     core, CONFUSION_INDEX,
                     f"{row['id']}: {written!r} is not in any confusion set, so the pass can never fix it",
                 )
+
+
+def _lm() -> NGramLM:
+    """A throwaway LM over CORPUS, for the tests that need their own."""
+    tmp = tempfile.mkdtemp()
+    build(CORPUS, Path(tmp) / "lm", min_word_count=1, min_trigram_count=1, buckets=2)
+    return NGramLM(Path(tmp) / "lm", mmap=False)
+
+
+class PipelineWiringTests(unittest.TestCase):
+    """recognize_page must actually attach grammar proposals to review words.
+
+    The pass, the review model and the editor styling all existed before the
+    pipeline passed a checker in, so a page could never show the third colour.
+    These tests pin the wiring end to end.
+    """
+
+    @staticmethod
+    def _line(text: str, *, doubtful: bool = False) -> LineConfidence:
+        words = []
+        cursor = 0
+        for token in text.split():
+            start = text.index(token, cursor)
+            cursor = start + len(token)
+            words.append(WordConfidence(
+                word=token, confidence=0.99, mean_confidence=0.99,
+                char_span=(start, cursor), alternatives=(), doubtful=doubtful,
+            ))
+        return LineConfidence(text=text, sequence_score=-0.1, words=tuple(words), beam_texts=(text,))
+
+    def _page(self, texts):
+        lines = [self._line(text) for text in texts]
+
+        class Recognizer:
+            supports_confidence = True
+
+            def predict_image(self, image):  # pragma: no cover - confidence path is used
+                raise AssertionError("the confidence path should be taken")
+
+            def predict_with_confidence(self, images):
+                return lines
+
+        page = DocumentPage(1, Image.new("RGB", (800, 600), "white"), (600.0, 450.0))
+        page.regions = [LineRegion((10, 10 + 70 * i, 700, 60 + 70 * i)) for i in range(len(texts))]
+        return page, Recognizer()
+
+    def test_without_a_checker_no_word_carries_a_grammar_proposal(self) -> None:
+        page, recognizer = self._page(["their are two"])
+        recognize_page(page, recognizer)
+        self.assertTrue(page.review_words)
+        self.assertTrue(all(word.grammar is None for word in page.review_words))
+
+    def test_a_checker_reaches_the_review_words(self) -> None:
+        page, recognizer = self._page(["their are two"])
+        checker = GrammarChecker(_lm(), GrammarSettings(min_gain=0.0))
+        recognize_page(page, recognizer, grammarchecker=checker)
+        proposed = {word.raw: word.grammar for word in page.review_words if word.grammar}
+        self.assertTrue(proposed, "no grammar proposal survived the pipeline")
+        for suggestion in proposed.values():
+            self.assertEqual(suggestion.source, GRAMMAR_SOURCE)
+
+    def test_the_exact_transcript_is_untouched_and_the_clean_copy_differs(self) -> None:
+        page, recognizer = self._page(["their are two"])
+        checker = GrammarChecker(_lm(), GrammarSettings(min_gain=0.0))
+        raw_text = recognize_page(page, recognizer, grammarchecker=checker)
+        self.assertEqual(raw_text, "their are two")
+        self.assertEqual(page.raw_text, "their are two")
+        self.assertNotEqual(page.clean_text, page.raw_text)
+
+    def test_the_page_is_scored_with_its_neighbouring_lines(self) -> None:
+        seen = {}
+
+        class Spy:
+            def suggest_page(self, lines):
+                seen["count"] = len(lines)
+                return {}
+
+        page, recognizer = self._page(["one two", "three four", "five six"])
+        recognize_page(page, recognizer, grammarchecker=Spy())
+        self.assertEqual(seen["count"], 3, "the checker must see the whole page, not one line")
 
 
 if __name__ == "__main__":  # pragma: no cover

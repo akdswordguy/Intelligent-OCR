@@ -254,11 +254,13 @@ def build_line_words(
     user_dictionary: Iterable[str] = (),
     suggestions: dict[int, Suggestion] | None = None,
     spellings: dict[int, Suggestion] | None = None,
+    grammars: dict[int, Suggestion] | None = None,
 ) -> list[ReviewWord]:
     """Review words for one recognized line.
 
     ``suggestions`` maps a word index to a B2 proposal (OCR uncertainty),
-    ``spellings`` to a writer-spelling proposal (tracked change).
+    ``spellings`` to a writer-spelling proposal and ``grammars`` to a
+    confusion-set proposal (both tracked changes).
 
     Words in the user dictionary are never flagged as doubtful. Words whose
     character span could not be located in the line text are skipped, since the
@@ -270,6 +272,7 @@ def build_line_words(
     flags = low_confidence_flags(line)
     suggestions = suggestions or {}
     spellings = spellings or {}
+    grammars = grammars or {}
     words: list[ReviewWord] = []
     for index, (word, flagged) in enumerate(zip(line.words, flags)):
         start, end = word.char_span
@@ -286,6 +289,10 @@ def build_line_words(
             # A word B2 already rewrites is not also questioned for spelling:
             # the proposal was made for a reading that is no longer shown.
             spelling=None if index in suggestions else spellings.get(index),
+            # Same reasoning for grammar, one step further: a word B2 rewrites
+            # or the speller respells is not also questioned for being the
+            # wrong word, since the reading the proposal was made for is gone.
+            grammar=None if (index in suggestions or index in spellings) else grammars.get(index),
             char_span=word.char_span,
         ))
     return words
@@ -362,27 +369,35 @@ def reject_all(words: Iterable[ReviewWord]) -> list[ReviewWord]:
     return changed
 
 
-def issue_counts(words: Iterable[ReviewWord]) -> tuple[int, int, int]:
-    """(pending suggestions, pending doubtful words without a suggestion, pending spelling fixes)."""
-    suggestions = doubtful = spelling = 0
+def issue_counts(words: Iterable[ReviewWord]) -> tuple[int, int, int, int]:
+    """(pending suggestions, pending doubtful words without one, spelling fixes, grammar fixes).
+
+    Four counts, one per thing the reader can be asked about, in the order the
+    editor colours them.
+    """
+    suggestions = doubtful = spelling = grammar = 0
     for word in words:
         if word.spelling_pending:
             spelling += 1
+        if word.grammar_pending:
+            grammar += 1
         if word.status == PENDING:
             if word.suggestion is not None:
                 suggestions += 1
             else:
                 doubtful += 1
-    return suggestions, doubtful, spelling
+    return suggestions, doubtful, spelling, grammar
 
 
 def issue_summary(words: Iterable[ReviewWord]) -> str:
-    suggestions, doubtful, spelling = issue_counts(words)
+    suggestions, doubtful, spelling, grammar = issue_counts(words)
     summary = (f"{suggestions} suggestion{'s' if suggestions != 1 else ''}, "
                f"{doubtful} doubtful word{'s' if doubtful != 1 else ''}")
-    # The spelling pass is silent when it has nothing to say.
+    # The spelling and grammar passes are silent when they have nothing to say.
     if spelling:
         summary += f", {spelling} spelling fix{'es' if spelling != 1 else ''}"
+    if grammar:
+        summary += f", {grammar} word choice{'s' if grammar != 1 else ''}"
     return summary
 
 

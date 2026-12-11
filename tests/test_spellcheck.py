@@ -179,7 +179,7 @@ class TwoTranscriptsTests(unittest.TestCase):
     def test_the_fix_is_pending_and_counted_separately(self):
         self.assertEqual(self.word.spelling_status, PENDING)
         self.assertTrue(self.word.is_issue)
-        self.assertEqual(issue_counts(self.words), (0, 0, 1))
+        self.assertEqual(issue_counts(self.words), (0, 0, 1, 0))
 
     def test_rejecting_keeps_the_writers_spelling_in_both(self):
         self.word.reject_spelling()

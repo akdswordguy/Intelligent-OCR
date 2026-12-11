@@ -291,6 +291,7 @@ def recognize_page(
     user_dictionary: Iterable[str] = (),
     autocorrector: Any | None = None,
     spellchecker: Any | None = None,
+    grammarchecker: Any | None = None,
 ) -> str:
     """Recognize only user-selected line crops; never guess page segmentation.
 
@@ -302,6 +303,11 @@ def recognize_page(
     over every word, whatever the OCR confidence, and its proposals are tracked
     changes: the page's exact transcript keeps the writer's spelling and only
     ``clean_text`` shows the corrections.
+
+    ``grammarchecker`` is an optional ``GrammarChecker`` (confusion sets). It
+    is the same kind of tracked change as spelling, scored with the
+    neighbouring lines as context, and it never judges a word the OCR itself
+    doubts (``GRAMMAR_SKIP_DOUBTFUL``).
 
     With a recognizer that has ``predict_with_confidence`` (``PresetRecognizer``
     over ``TrOCRInference``), each line also gets B1 word confidences and the
@@ -326,6 +332,9 @@ def recognize_page(
     dictionary = list(user_dictionary)
     # The speller reads the page as running text, not as unrelated lines.
     page_spellings = spellchecker.suggest_page(lines) if spellchecker is not None else {}
+    # Grammar reads the page the same way, for the same reason: agreement is
+    # routinely split across a line break.
+    page_grammar = grammarchecker.suggest_page(lines) if grammarchecker is not None else {}
     page.review_words = []
     for index, (region, prediction, line) in enumerate(zip(page.regions, predictions, lines)):
         region.raw_text = prediction
@@ -334,7 +343,10 @@ def recognize_page(
         # and is shown as a pending issue in the editor.
         suggestions = autocorrector.suggest_line(line) if (autocorrector is not None and line is not None) else None
         spellings = page_spellings.get(index)
-        page.review_words.extend(build_line_words(index, line, dictionary, suggestions, spellings))
+        grammars = page_grammar.get(index)
+        page.review_words.extend(
+            build_line_words(index, line, dictionary, suggestions, spellings, grammars)
+        )
     page.recognized = True
     page.corrected_text = page.raw_text
     page.clean_text = rendered_text(page.editor_lines, page.review_words, CLEAN)
