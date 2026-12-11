@@ -83,8 +83,69 @@ but moves out of the main path (an "fix layout" option for when it goes wrong).
 ### 6. Visual design
 Clean, modern, minimal. Large legible text for the draft, clear primary
 action, no dense toolbars. The current Tkinter layout is a developer tool;
-this needs a deliberate pass. If staying in Tkinter, simplify ruthlessly;
-a web UI (see PRODUCT_PLAN.md) would be the better long-term home.
+this needs a deliberate pass.
+
+**The framework is PySide6** (decided 2026-12-11, see below). The paragraph
+this replaces offered a choice between simplifying Tkinter and moving to a web
+UI; neither was taken.
+
+## Framework: PySide6 (decided 2026-12-11)
+
+v1.0 is a desktop application built with **PySide6**, Qt's official Python
+binding, packaged for Windows with PyInstaller. The model stays exactly as it
+is: local PyTorch, loaded in-process, no API and no model changes.
+
+**Why PySide6 over the alternatives.**
+
+- **Licence.** PySide6 is **LGPL v3**, which a project under MIT can ship.
+  **PyQt6 is GPL v3** (or a paid commercial licence), and shipping it would
+  force this project's own code to GPL. That rules PyQt6 out, whatever its
+  technical merits - the two have near-identical APIs, so nothing is lost.
+- **It supplies what section 4 needs.** `QTextEdit` is a rich-text editor
+  with styled ranges: the highlight spans this spec asks for are
+  `QTextCharFormat` background colours over a `QTextDocument`, and they move
+  correctly when the user types, which is the hard part. Tkinter's text
+  widget has tags but no comparable model of a document.
+- **The rest of the spec comes as stock widgets.** Camera capture
+  (`QMediaCaptureSession`), context menus on a click, keyboard shortcuts for
+  F8, and a PDF writer (`QPdfWriter`) are all in the box.
+- **It looks like an application.** Qt widgets are natively styled and
+  stylable with Qt Style Sheets, which is what section 6 is asking for and
+  what Tkinter cannot give without heavy work.
+
+**What this costs.** PySide6 is a large dependency (roughly 80-150 MB
+installed on Windows against Tkinter's zero, since Tkinter ships with
+Python), and it is the main reason the packaged `.exe` will be large. This is
+accepted: the alternative is an app that looks like a research tool.
+
+**LGPL compliance when packaging.** Shipping PySide6 inside a PyInstaller
+one-file `.exe` is the one place the licence needs care. LGPL v3 requires that
+a user be able to replace the library with their own version. The standard way
+to satisfy this is to use PyInstaller's **one-folder** build (`--onedir`, not
+`--onefile`), so the Qt DLLs sit beside the executable and can be swapped, and
+to ship the PySide6 and Qt licence texts with it. Decide this before the first
+release build, not after.
+
+## Mobile is phase 2, and the UI framework is not what blocks it
+
+Section 2 mentions "on mobile/web the device camera". **That is phase 2, not
+v1.0.** The blocker is the model, not the interface:
+
+- **TrOCR-base is too big for a phone.** The released checkpoint is a ~334M
+  parameter encoder-decoder at fp32. A phone needs **TrOCR-small** (~62M),
+  which is a different model and would have to be trained and re-benchmarked
+  from scratch - a repeat of the whole accuracy phase, not a port.
+- **PyTorch does not deploy to mobile here.** The runtime would be **ONNX**
+  (or a vendor runtime), which means exporting encoder and decoder separately,
+  reimplementing beam search outside PyTorch, and re-verifying that CER and
+  WER survive the conversion and quantisation.
+- **This is true whatever the UI is.** A React Native, Flutter, Qt for
+  Android or web front end all hit the same wall. So choosing PySide6 for the
+  desktop costs nothing against a future mobile version: the part that has to
+  be redone is the model runtime, and that would have to be redone anyway.
+
+Phase 2, if it happens, is therefore: train TrOCR-small on the v5 mixture,
+export to ONNX, re-run the benchmarks, and only then pick a mobile UI.
 
 ## Explicitly out of scope for v1.0
 TrOCR-large, new datasets, crossed-out-word handling, margin notes, the
