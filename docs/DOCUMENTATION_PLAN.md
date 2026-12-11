@@ -41,7 +41,9 @@ memory).
    copy, export. Keep it to what is on screen; no decoder, no checkpoint, no
    line box.
    *Fills from:* `docs/INTELLIGENT_REVIEW_SPEC.md` sections B1/B2/B2b/B3, in
-   plain words.
+   plain words. **Needs item 0 of the fill-in order below:** the purple pass
+   and the auto-correct pass must be retuned against v5 before this section
+   describes what they do.
 5. **Results** - one table, and the split named in its caption. Columns: IAM
    validation (2,078 lines), school_notebooks val (451), the user's 7 pages
    end to end and on gold crops. One row per released checkpoint. State the
@@ -87,6 +89,29 @@ decisions were made on validation only.
 
 ## 5. Fill-in order
 
+0. **Blocking, before any of the below: retune B2 and the writer-spelling pass
+   against v5.** Both are still tuned against v4/v3 and are marked stale in
+   `src/config.py`. They are **user-facing** - sections 4 and 6 describe them
+   to the reader ("purple = a suspected spelling slip", "two correction
+   passes") - so the README cannot describe them honestly until the numbers
+   behind them are v5's. Both are gated on OCR confidence, which v5 calibrates
+   differently, so the measured edit counts do not carry over. B1 was retuned
+   for v5 on 2026-12-11 (0.40 / 0.26); these two were not.
+
+   ```powershell
+   # B2 auto-correct: cache the decode once, then sweep thresholds for free
+   .\.venv\Scripts\python.exe scripts\evaluate_autocorrect.py --cache --dataset-csv data\derived\school_notebooks_en\lines\val.csv --checkpoint outputs\checkpoints\stage1_v5_20261210\best_model --output-dir outputs\evaluation\autocorrect_school_val_v5_<date>
+   .\.venv\Scripts\python.exe scripts\evaluate_autocorrect.py --output-dir outputs\evaluation\autocorrect_school_val_v5_<date> --sweep
+
+   # Writer spelling: re-propose on v5's output, then hand-check the verdicts
+   .\.venv\Scripts\python.exe scripts\evaluate_spellcheck.py --propose --cache-dir outputs\evaluation\autocorrect_school_val_v5_<date> --output-dir outputs\evaluation\spellcheck_school_val_v5_<date>
+   ```
+
+   The spelling pass needs a hand-checked sample afterwards, as before: CER and
+   WER cannot judge it, because the benchmarks keep the writers' mistakes. The
+   v3 baseline to beat is 64 correct against 10 misleading over 74 proposals
+   (`outputs/evaluation/spellcheck_school_val_20261210_v2/`). Update
+   `src/config.py`, then delete the staleness note there.
 1. *Needs step 3:* README section 5 (Results), sections 2 and 7.
 2. *Needs step 4:* the test table in section 5. Not before.
 3. *Needs the UI pass:* sections 1, 3, 4 and the screenshot - they describe

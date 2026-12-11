@@ -114,10 +114,15 @@ APP_DEFAULT_DECODER = APP_DECODER_CHOICES[0]
 # caught); moving to 3.5% gives up about a third of the errors caught to flag
 # a third as many words. (stage1_v2 used 0.53 / 0.50 from the 20261027 run.)
 #
-# A third option exists if recall matters more later: the `doubtful` rule
-# (0.25 / 0.25 plus a 0.31 cut on already-doubtful words) caught 50.4% at 3.7%
-# flagged, but it needs a third threshold that low_confidence_flags does not
-# have. Re-run the tuning after any retrain or decoder change.
+# **The `doubtful` rule is the preferred rule for the UI phase** (decided
+# 2026-12-11, FINAL_APP_SPEC section 4): 0.25 / 0.25 plus a 0.31 cut on words
+# already marked doubtful catches 50.4% of errors at 3.7% flagged - 5.6 points
+# more errors for 0.4 points more yellow than the rule shipped above, so a
+# strictly better trade at the same budget. It is not shipped yet only because
+# low_confidence_flags takes two thresholds and this rule needs a third (a
+# second, lower cut applied only to already-doubtful words). Adopt it when the
+# review UI is built; the numbers can be re-checked on the existing words.csv
+# without decoding. Re-run the tuning after any retrain or decoder change.
 DOUBTFUL_FIRST_WORD_THRESHOLD = 0.40
 DOUBTFUL_WORD_THRESHOLD = 0.26
 
