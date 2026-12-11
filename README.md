@@ -410,12 +410,14 @@ limit, so the default splits it:
 
 | | App folder | Model | First run |
 | --- | --- | --- | --- |
-| **Split** (default) | **712 MB**, 3,828 files | two zips, **1,515 MB** together | downloads them once |
+| **Split** (default) | **726 MB**, 4,290 files | two zips, **1,515 MB** together | downloads them once |
 | **Single folder** (`--with-model`) | **~2.5 GB** | inside the folder | nothing to download |
 
 Measured, not estimated: a build takes about 4 minutes, and the archives are
 1,428 MB for the model (from 1,544 MB on disk) and 87 MB for the language model
-(from 205 MB).
+(from 205 MB). The app folder was 712 MB until `torch.distributed` and
+`torch.testing` had to be put back into the bundle - see below - which is 14 MB
+for two modules `import torch` loads whether the app wants them or not.
 
 **Split.** `--assets` writes two zips and records their real sizes and SHA-256
 into `packaging/assets.json`. Upload both to a host that serves plain files over

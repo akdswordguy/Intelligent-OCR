@@ -171,8 +171,9 @@ reported result depends on.
   `packaging/intelligent_ocr.spec` + `scripts/build_release.py`
   (`--check` / `--assets` / `--with-model`). `.build-venv` now has
   **CPU-only torch 2.11.0+cpu** (469 MB installed, against 4,415 MB for the CUDA
-  wheel), transformers 4.46.3 and pyinstaller 6.22.3. **App folder: 712 MB**,
-  3,828 files, ~4 minutes to build.
+  wheel), transformers 4.46.3 and pyinstaller 6.22.3. **App folder: 726 MB**,
+  4,290 files, ~4 minutes to build (712 MB before `torch.distributed` and
+  `torch.testing` had to go back in).
   **Packaging is torch, not ONNX**, revising `FINAL_APP_SPEC`: the ONNX decision
   predates its own measurement (fp32 same size as the checkpoint, 0.74x CPU
   speed; int8 6.93% CER against 1.00%), and `optimum`'s ONNX path needs torch
