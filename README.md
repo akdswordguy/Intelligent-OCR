@@ -380,6 +380,28 @@ suspected misreadings and suspected spelling slips are shown in different
 colours, the exact transcript keeps what was written, and the clean copy is a
 separate output.
 
+## Packaging a Windows build
+
+```powershell
+.\.build-venv\Scripts\python.exe scripts\build_release.py --check   # costs, nothing written
+.\.build-venv\Scripts\python.exe scripts\build_release.py
+```
+
+`packaging/intelligent_ocr.spec` bundles the code; the model (1,544 MB) and the
+language model (205 MB) are copied **beside** the executable, where
+`src/config.py` looks for them when frozen - a bundle would otherwise unpack
+1.7 GB into a temporary folder on every launch. Expect a release folder of
+roughly 2.5 GB.
+
+Build in an environment with **CPU-only torch**, not the CUDA wheel: 250 MB
+against 4,415 MB, and a packaged app cannot use a GPU it was not built for.
+The spec says torch rather than ONNX Runtime, revising
+[docs/FINAL_APP_SPEC.md](docs/FINAL_APP_SPEC.md): once measured, ONNX fp32 was
+the same size as the checkpoint and 0.74x the CPU speed, int8 was 6.93% CER
+against 1.00%, and a torch-free path would mean hand-writing numpy
+preprocessing and a 4-beam decoder - new code exactly where being wrong is
+expensive.
+
 ## Reproducing the work
 
 ```powershell

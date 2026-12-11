@@ -31,3 +31,7 @@ models/*
 
 # Claude Code agent worktrees
 .claude/worktrees/
+
+# PyInstaller output: a release folder is gigabytes (scripts/build_release.py)
+/dist/
+/build/

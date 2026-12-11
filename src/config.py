@@ -11,9 +11,36 @@ Every preset lists all options passed to ``TrOCRInference.predict_images``:
 
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+def _project_root() -> Path:
+    """Where the model, the language model and the data live.
+
+    In a PyInstaller build ``__file__`` points inside the unpacked bundle, which
+    is a temporary folder that holds the code and nothing else - so the usual
+    parents[1] would send every path constant somewhere that has no ``outputs``
+    directory. A frozen app looks beside its own executable instead, which is
+    where the release layout puts them:
+
+        IntelligentOCR.exe
+        outputs/checkpoints/stage1_v5_20261210/best_model/
+        outputs/lm/wikitext103_3gram_20261027/
+
+    An ``INTELLIGENT_OCR_ROOT`` in the environment overrides both, so a build
+    can be pointed at a model kept elsewhere without being rebuilt.
+    """
+    override = os.environ.get("INTELLIGENT_OCR_ROOT")
+    if override:
+        return Path(override).expanduser().resolve()
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parents[1]
+
+
+PROJECT_ROOT = _project_root()
 
 def decoder_preset(
     *,
