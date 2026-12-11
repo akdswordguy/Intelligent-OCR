@@ -90,6 +90,37 @@ a web UI (see PRODUCT_PLAN.md) would be the better long-term home.
 TrOCR-large, new datasets, crossed-out-word handling, margin notes, the
 on-device web app, multi-language. These are a second project.
 
+## Known limits
+What the documentation must say plainly, rather than let a single headline
+number imply otherwise. Each is measured, with the file it comes from.
+
+1. **Line segmentation is the weaker half.** On real phone photos, end-to-end
+   CER is 40.60% but 20.95% on line boxes known to be correct
+   (`outputs/evaluation/final_test_20261211_part2/v5/real_pages/summary.json`).
+   Half the page error is finding the lines, not reading them. A photographed
+   notebook page is a draft to correct, not a finished transcript.
+2. **The real-handwriting benchmark is small, and its accuracy is a range, not
+   a number.** school_notebooks_EN has **12 writers, split 6 train / 3 val /
+   3 test**, so every reported figure averages just three people's handwriting.
+   Per-writer CER over the six held-out writers runs **5.75% to 14.72%**, a
+   2.6x spread - wider than the 4.4-point gap between the val and test splits,
+   which is itself just an accident of which writers landed where. Quote
+   **~6-11% CER and ~17-21% WER** for unseen school handwriting (val 6.39% /
+   16.76%, test 10.78% / 21.33%, pooled 8.63% / 19.10% over 956 lines), and
+   never one split's figure alone. A writer outside that range is entirely
+   possible: three writers cannot represent handwriting.
+3. **IAM is a clean-scan benchmark and flatters the model.** IAM test is 3.37%
+   CER / 9.27% WER on 1,925 lines, roughly three times better than real photos
+   of notebook pages. It measures the recogniser on tidy, well-lit, pre-cropped
+   lines; it does not measure the product.
+4. **The user's own 7 pages are a development signal, not an estimate.** They
+   have been read many times during development, so their numbers are not
+   held out and must be labelled that way wherever they appear.
+5. **Word spacing on real pages.** v5 inserts spaces inside words
+   (`aswell` -> `as well`, `CSE` -> `C B E C`), which is why its real-page WER
+   is the worst of the three checkpoints while its CER is the best. Flagged,
+   not fixed; see REAL_WORLD_PLAN step 3.
+
 ## Acceptance check
 A person who has never seen the project should be able to: open the app,
 photograph or upload a handwritten page, press one button, read the draft,

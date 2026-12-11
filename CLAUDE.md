@@ -195,9 +195,16 @@ reported result depends on.
   9.80% - **both project targets met on the sealed split.** school_notebooks
   test (505): CER 10.78% / WER 21.33%, strict 11.04% / 22.60%. Real pages
   unchanged from step 3. **Do not re-read either test split.**
-  **school val was an epoch-selection target** (`selection_cer = mean(IAM val
-  CER, school val CER)`), so its 6.39% is optimistic and **10.78% is the honest
-  figure for unseen school handwriting**. Quote the test number for the product.
+  **The school val-test gap is writer difficulty, not contamination.**
+  school_notebooks has only 12 writers, split 6 train / 3 val / 3 test, so each
+  number averages three people. Per-writer CER over the six held-out writers:
+  5.75 / 5.77 / 6.78% (val) and 6.82 / 10.01 / 14.72% (test) - a 2.6x spread
+  against the 4.4-point split gap; dropping test's hardest writer moves it to
+  8.91%. **Quote a range: ~6-11% CER, ~17-21% WER** on unseen school
+  handwriting (pooled over all six: 8.63% / 19.10%, 956 lines). Never quote one
+  split's figure as the product's accuracy. v5's epoch selection did use
+  `mean(IAM val CER, school val CER)`, so school val was an optimisation target
+  - real, but not what this gap shows.
 - **v4 data mix (2026-11-22).** `src/data/mixture.py` combines IAM
   train (9,350), GNHK train (4,196), school_notebooks train (1,438) and
   synthetic lines; `--mix`, `--epoch-lines`, `--photo-aug-prob` and

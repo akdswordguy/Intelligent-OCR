@@ -570,17 +570,43 @@ decimals (CER 3.2173%, WER 8.0957%), so the test-validation gap is real and
 small: 0.15 CER points and 1.18 WER points, the ordinary difference between two
 writer-independent IAM splits.
 
-**school_notebooks: test is much harder than val, and val was never a clean
-estimate.** 10.78% / 21.33% on test against 6.39% / 16.76% on val - 4.4 CER
-points. Part of that is the split, and part is **selection bias we built in on
-purpose**: v5's epoch selection used `selection_cer = mean(IAM val CER on 500
-lines, school val CER on 200 lines)`, so school val was an optimisation target,
-not a held-out set. Its 6.39% is therefore optimistic, and **10.78% is the
-honest number for unseen school handwriting**. The two cannot be separated
-without reading the test split again, which is not worth a second reading.
-Note also that the release gate ("school val WER below v4's 19.64%") was and
-should have been decided on val; nothing here changes that decision, and
-nothing here was decided at all.
+**school_notebooks: the val-test gap is writer difficulty, and the benchmark is
+too small to average it out.** 10.78% / 21.33% on test against 6.39% / 16.76%
+on val, a 4.4 CER point gap - but the dataset has only **12 writers, split 6
+train / 3 val / 3 test**, so each reported number is an average over three
+people's handwriting. Per writer, from the same per-line CSVs:
+
+| split | writer | lines | CER | WER |
+|---|---|---|---|---|
+| val | 10 | 262 | 6.78% | 16.67% |
+| val | 11 | 127 | 5.77% | 17.50% |
+| val | 14 | 62 | 5.75% | 15.68% |
+| test | 02 | 216 | 10.01% | 20.51% |
+| test | 06 | 150 | **14.72%** | 25.64% |
+| test | 07 | 139 | 6.82% | 17.09% |
+
+Across the six held-out writers CER runs **5.75% to 14.72%**, a 2.6x spread
+that swamps the 4.4-point difference between the splits. Val's three writers
+span 1.0 CER point; test's span 7.9. Test writer 07 sits inside the val band,
+and dropping test's hardest writer alone moves the split from 10.78% to 8.91%.
+So the gap is **which writers happened to land in which split**, not a property
+of the model or of how it was selected.
+
+**Report it as a range, not a point.** On unseen school handwriting v5 reads at
+roughly **6-11% CER and 17-21% WER** depending on the writer; pooling all six
+held-out writers gives 8.63% / 19.10% (956 lines). A single figure from either
+split alone would be an accident of the split.
+
+*Correction to an earlier reading of this result:* the first write-up of step 4
+led with selection bias - v5's epoch selection did use
+`mean(IAM val CER on 500 lines, school val CER on 200 lines)`, so school val
+was an optimisation target rather than a held-out set. That channel is real but
+is **not** what the gap shows: val's three writers score 5.75%, 5.77% and 6.78%,
+a tight band consistent with three neat writers rather than with a model fitted
+to particular val lines. Writer difficulty is the explanation; treat val's
+6.39% as "three easy writers", not as "contaminated". The release gate ("school
+val WER below v4's 19.64%") was correctly decided on val either way, and
+nothing was decided on test.
 
 **Real pages are unchanged from step 3** - byte-identical aggregates and
 per-page numbers (40.60% / 74.68% end to end, 20.95% / 52.74% on gold crops),

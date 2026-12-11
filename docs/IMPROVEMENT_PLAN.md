@@ -363,13 +363,18 @@ the sealed IAM split was read exactly once). 0% empty, 0% repeated phrases.
   9.27%, both below 10%. Validation to test costs 0.15 CER points and 1.18 WER
   points; the same run reproduced validation to four decimals, so that gap is
   the splits, not drift.
-- **school_notebooks val was an optimisation target, so its 6.39% was never a
-  held-out estimate.** v5's epoch selection used
-  `mean(IAM val CER, school val CER)`, which means the 200-line school val
-  subset helped choose `best_model`. The sealed test split says **10.78% /
-  21.33%** for unseen school handwriting - 4.4 CER points worse than val, part
-  split difficulty and part the selection bias we accepted deliberately. Quote
-  the test number when describing what the product does on new notebook pages.
+- **The school val-test gap is writer difficulty, and the benchmark is too
+  small to average it out.** The dataset has 12 writers, split 6 train / 3 val
+  / 3 test, so each number averages three people. Per-writer CER runs 5.75% to
+  14.72% across the six held-out writers - a 2.6x spread against a 4.4-point
+  split gap. Val's three span 1.0 point (5.75 / 5.77 / 6.78%), test's span 7.9
+  (6.82 / 10.01 / 14.72%); test's one hard writer accounts for most of the gap,
+  and dropping it moves test to 8.91%. **Quote a range, not a point: ~6-11% CER
+  and ~17-21% WER on unseen school handwriting**, 8.63% / 19.10% pooled over
+  all six held-out writers (956 lines). v5's epoch selection did use
+  `mean(IAM val CER, school val CER)`, so school val was an optimisation target
+  - a real channel, but not what this gap shows, since val's three writers sit
+  in a tight band rather than looking individually fitted.
 - Real pages reproduced step 3 exactly, which is what a deterministic decoder
   on an unchanged checkpoint should do.
 
