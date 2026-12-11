@@ -150,6 +150,38 @@ reported result depends on.
   minutes.** `outputs/evaluation/onnx_benchmark_20261211/summary.json`;
   benchmark lines are the first 50 of validation and are easy (1.00% CER
   against 3.22% full), so only the comparison is meaningful.
+- **The v1.0 Qt app is feature-complete except the build** (2026-12-11,
+  `src/app_qt/`, `scripts/run_app.py`). Five screens: start, progress, line
+  boxes before OCR, two-pane draft (page + editable text, linked both ways,
+  boxes editable with single-line re-read), camera. Export writes PDF
+  (`QPdfWriter`), Word (`_write_docx`), a searchable PDF whose invisible layer
+  can carry the reader's text (`_write_searchable_pdf(..., line_texts=)`), and
+  the review JSON behind `--dev`; each save asks exact-or-clean only when the
+  two differ. 556 tests.
+  **Two things to know before changing it.** (1) The `DocumentPage` is shared
+  between the worker thread and the window **by reference with no lock** - the
+  editor holds the very same `ReviewWord` objects. Safe only because jobs are
+  one at a time at the window's request and the window locks page structure
+  (the box view included) while one runs. A second worker or any background job
+  breaks it silently. Stated in the README's known limits and at the top of
+  `src/app_qt/worker.py`. (2) `PROJECT_ROOT` in `src/config.py` is now
+  frozen-aware: beside the executable when `sys.frozen`, overridable with
+  `INTELLIGENT_OCR_ROOT`.
+- **Packaging is torch, not ONNX** (2026-12-11), revising `FINAL_APP_SPEC`.
+  `packaging/intelligent_ocr.spec` + `scripts/build_release.py --check`.
+  The ONNX decision predates its own measurement: fp32 is the same size as the
+  checkpoint and 0.74x the CPU speed, int8 is 6.93% CER against 1.00%, and
+  `optimum`'s ONNX path needs torch anyway, so torch-free means hand-writing
+  numpy preprocessing and a 4-beam decoder. CPU-only torch is 250 MB against
+  4,415 MB for the CUDA wheel. **Not yet built:** PyInstaller is not installed
+  and `.build-venv` has no torch. Release folder would be ~2.5 GB (code ~700 MB,
+  checkpoint 1,544 MB, LM 205 MB), model copied beside the exe, not bundled.
+- **No printed-vs-handwritten classifier exists.** GNHK's `type: H`/`P` is
+  dataset annotation used by `src/data/gnhk.py` to keep printed lines out of
+  training, not a predictor. Filtering printed regions automatically would mean
+  training one; deleting those boxes on the line-review screen is the v1.0
+  workaround, and it speeds the page up too. Future work, with the learnt line
+  detector.
 - **Grammar pass by confusion set is on** (2026-12-11,
   `src/application/grammar.py`, `GRAMMAR_ENABLED = True`,
   `GRAMMAR_MIN_GAIN = 8.0`, third highlight colour, tracked change like
