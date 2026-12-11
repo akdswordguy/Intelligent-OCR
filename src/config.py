@@ -114,17 +114,34 @@ APP_DEFAULT_DECODER = APP_DECODER_CHOICES[0]
 # caught); moving to 3.5% gives up about a third of the errors caught to flag
 # a third as many words. (stage1_v2 used 0.53 / 0.50 from the 20261027 run.)
 #
-# **The `doubtful` rule is the preferred rule for the UI phase** (decided
-# 2026-12-11, FINAL_APP_SPEC section 4): 0.25 / 0.25 plus a 0.31 cut on words
-# already marked doubtful catches 50.4% of errors at 3.7% flagged - 5.6 points
-# more errors for 0.4 points more yellow than the rule shipped above, so a
-# strictly better trade at the same budget. It is not shipped yet only because
-# low_confidence_flags takes two thresholds and this rule needs a third (a
-# second, lower cut applied only to already-doubtful words). Adopt it when the
-# review UI is built; the numbers can be re-checked on the existing words.csv
-# without decoding. Re-run the tuning after any retrain or decoder change.
-DOUBTFUL_FIRST_WORD_THRESHOLD = 0.40
-DOUBTFUL_WORD_THRESHOLD = 0.26
+# **The `doubtful` rule is shipped since 2026-12-11** (FINAL_APP_SPEC section 4,
+# adopted as the UI phase began). A word is flagged when its confidence is below
+# the plain threshold, *or* when some other beam reads that position differently
+# ("doubtful") and its confidence is below the higher `BEAM` cut. The second
+# clause is why this rule needs three numbers rather than two.
+#
+# Re-checked on the same words.csv, no decoding, held-out 250 lines:
+#   rule        first  other  doubt |  correct flagged  errors caught  precision
+#   single       0.26   0.26    -   |            2.9%          40.6%      52.7%
+#   first_word   0.40   0.26    -   |            3.3%          44.8%      51.6%
+#   doubtful     0.25   0.25   0.31 |            3.7%          50.3%      51.8%
+#
+# So 5.6 points more errors caught for 0.4 points more yellow, at the same
+# precision - a strictly better trade inside the same 3.5% budget. The
+# `first_word` rule it replaces (0.40 / 0.26) was shipped for the few hours
+# between the v5 release and the UI work starting.
+#
+# One correction: FINAL_APP_SPEC and the earlier note here said 50.4% of errors
+# caught. The summary.json says 0.5034965, which is 50.3%. The spec has been
+# fixed; the difference changes nothing but the record should match the file.
+#
+# Re-run scripts/tune_word_confidence.py after any retrain or decoder change.
+DOUBTFUL_FIRST_WORD_THRESHOLD = 0.25
+DOUBTFUL_WORD_THRESHOLD = 0.25
+# Applied only to words some other beam reads differently (WordConfidence.doubtful).
+# Higher than the two above on purpose: beam disagreement is itself evidence, so
+# a doubtful word needs less confidence lost before it is worth flagging.
+DOUBTFUL_BEAM_THRESHOLD = 0.31
 
 
 # B2 auto-correct (src/application/autocorrect.py). **Retuned for v5 on

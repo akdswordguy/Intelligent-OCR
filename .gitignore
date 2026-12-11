@@ -1,6 +1,10 @@
 # Environment files
 .venv/
 .layout-venv/
+# .build-venv: the torch-free packaging environment (PySide6 + onnxruntime).
+# venv writes its own .gitignore inside, but that is a generated file; this
+# rule is the one that survives someone deleting it.
+.build-venv/
 venv/
 .env
 

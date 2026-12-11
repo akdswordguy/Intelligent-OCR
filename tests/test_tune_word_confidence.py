@@ -14,8 +14,8 @@ from scripts.tune_word_confidence import label_words, rule_flags, score, source_
 from src.inference.word_confidence import LineConfidence, WordConfidence, low_confidence_flags
 
 
-def _word(text: str, confidence: float) -> WordConfidence:
-    return WordConfidence(text, confidence, confidence, (0, 0), (), False)
+def _word(text: str, confidence: float, *, doubtful: bool = False) -> WordConfidence:
+    return WordConfidence(text, confidence, confidence, (0, 0), (), doubtful)
 
 
 class LabelTests(unittest.TestCase):
@@ -85,6 +85,64 @@ class CalibratedFlagTests(unittest.TestCase):
         from src.config import DOUBTFUL_FIRST_WORD_THRESHOLD as first, DOUBTFUL_WORD_THRESHOLD as other
         words = (_word("Since", first + 0.01), _word("the", 0.95), _word("Tears", other - 0.01))
         self.assertEqual(low_confidence_flags(LineConfidence("Since the Tears", -0.3, words, ())), [False, False, True])
+
+    def test_a_doubtful_word_is_flagged_at_the_higher_beam_cut(self) -> None:
+        """The third threshold: beam disagreement flags a word the plain cut would pass."""
+        from src.config import DOUBTFUL_BEAM_THRESHOLD as beam, DOUBTFUL_WORD_THRESHOLD as other
+        self.assertGreater(beam, other, "the beam cut is meant to sit above the plain one")
+        middling = (other + beam) / 2  # above the plain cut, below the beam cut
+        words = (
+            _word("Since", 0.95),
+            _word("the", middling, doubtful=False),
+            _word("Tears", middling, doubtful=True),
+        )
+        flags = low_confidence_flags(LineConfidence("Since the Tears", -0.3, words, ()))
+        self.assertEqual(flags, [False, False, True])
+
+    def test_a_doubtful_word_above_the_beam_cut_is_not_flagged(self) -> None:
+        from src.config import DOUBTFUL_BEAM_THRESHOLD as beam
+        words = (_word("Since", 0.95), _word("Tears", beam + 0.01, doubtful=True))
+        self.assertEqual(low_confidence_flags(LineConfidence("Since Tears", -0.3, words, ())), [False, False])
+
+    def test_beam_threshold_zero_restores_the_two_threshold_rule(self) -> None:
+        """What the tuning script relies on when it compares `first_word` with `doubtful`."""
+        from src.config import DOUBTFUL_BEAM_THRESHOLD as beam, DOUBTFUL_WORD_THRESHOLD as other
+        middling = (other + beam) / 2
+        words = (_word("Since", 0.95), _word("Tears", middling, doubtful=True))
+        line = LineConfidence("Since Tears", -0.3, words, ())
+        self.assertEqual(low_confidence_flags(line), [False, True])
+        self.assertEqual(low_confidence_flags(line, beam_threshold=0.0), [False, False])
+
+    def test_implementation_matches_the_tuning_scripts_rule(self) -> None:
+        """The shipped rule and the rule the thresholds were fitted with must agree.
+
+        rule_flags is what produced the 3.7% / 50.3% figures in src/config.py. If
+        low_confidence_flags ever drifts from it, those numbers stop describing
+        the app, which is the whole risk this test exists to cover.
+        """
+        import numpy as np
+
+        from src.config import (
+            DOUBTFUL_BEAM_THRESHOLD, DOUBTFUL_FIRST_WORD_THRESHOLD, DOUBTFUL_WORD_THRESHOLD,
+        )
+
+        confidences = [0.05, 0.24, 0.26, 0.30, 0.32, 0.45, 0.99]
+        for doubtful_mask in range(1 << 3):
+            words = tuple(
+                _word(f"w{i}", c, doubtful=bool(doubtful_mask >> (i % 3) & 1))
+                for i, c in enumerate(confidences)
+            )
+            line = LineConfidence(" ".join(w.word for w in words), -0.3, words, ())
+            mine = low_confidence_flags(line)
+            rows = [
+                {"confidence": w.confidence, "is_first": i == 0, "doubtful": w.doubtful}
+                for i, w in enumerate(words)
+            ]
+            theirs = rule_flags(
+                rows, "doubtful",
+                DOUBTFUL_FIRST_WORD_THRESHOLD, DOUBTFUL_WORD_THRESHOLD, DOUBTFUL_BEAM_THRESHOLD,
+            )
+            self.assertEqual(mine, list(np.asarray(theirs).tolist()), f"mask {doubtful_mask}")
 
 
 if __name__ == "__main__":

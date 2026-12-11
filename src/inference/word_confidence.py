@@ -134,10 +134,34 @@ def build_line_confidence(
     )
 
 
-def low_confidence_flags(line: LineConfidence, first_threshold: float | None = None, threshold: float | None = None) -> list[bool]:
-    """Per-word review flags using the calibrated thresholds from ``src.config``."""
-    from src.config import DOUBTFUL_FIRST_WORD_THRESHOLD, DOUBTFUL_WORD_THRESHOLD
+def low_confidence_flags(
+    line: LineConfidence,
+    first_threshold: float | None = None,
+    threshold: float | None = None,
+    beam_threshold: float | None = None,
+) -> list[bool]:
+    """Per-word review flags using the calibrated thresholds from ``src.config``.
+
+    This is the ``doubtful`` rule of ``scripts/tune_word_confidence.py``: a word
+    is flagged when its confidence falls below the plain threshold for its
+    position, **or** when another beam reads that position differently and its
+    confidence falls below ``beam_threshold``. Beam disagreement is evidence in
+    its own right, so that cut sits higher than the other two.
+
+    Pass ``beam_threshold=0.0`` to get the older two-threshold ``first_word``
+    rule back, which is what the tuning script does when it compares them.
+    """
+    from src.config import (
+        DOUBTFUL_BEAM_THRESHOLD,
+        DOUBTFUL_FIRST_WORD_THRESHOLD,
+        DOUBTFUL_WORD_THRESHOLD,
+    )
 
     first = DOUBTFUL_FIRST_WORD_THRESHOLD if first_threshold is None else first_threshold
     other = DOUBTFUL_WORD_THRESHOLD if threshold is None else threshold
-    return [word.confidence < (first if index == 0 else other) for index, word in enumerate(line.words)]
+    beam = DOUBTFUL_BEAM_THRESHOLD if beam_threshold is None else beam_threshold
+    return [
+        word.confidence < (first if index == 0 else other)
+        or (word.doubtful and word.confidence < beam)
+        for index, word in enumerate(line.words)
+    ]

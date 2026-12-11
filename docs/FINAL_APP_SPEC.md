@@ -55,17 +55,18 @@ but moves out of the main path (an "fix layout" option for when it goes wrong).
     Shipped: the `first_word` rule at **0.40 / 0.26** — 3.3% of correct words
     flagged, **44.8%** of errors caught, 51.6% of flags real. For comparison,
     v3 shipped a recall-tuned rule that flagged 9.2% to catch 74.3%.
-  - **Preferred for the UI phase: the `doubtful` rule** — thresholds
-    0.25 / 0.25 plus a 0.31 cut on words already marked doubtful. It catches
-    **50.4% of errors at 3.7% of correct words flagged**: 5.6 points more
-    errors than the shipped rule for 0.4 points more yellow, so it is strictly
-    the better trade at essentially the same flag budget, and still inside the
-    ≤3–4% target. It is not shipped only because it needs a third threshold
-    that `low_confidence_flags` does not take — it applies a second, lower cut
-    to words the model itself flagged as doubtful, which the current two-value
-    rule cannot express. **Adopt it when the review UI is built:** add the
-    third threshold to `low_confidence_flags` and `src/config.py`, then
-    re-check both numbers on the same words.csv (free — no decoding).
+  - **Adopted 2026-12-11: the `doubtful` rule is what ships.** Thresholds
+    0.25 / 0.25 plus a **0.31 cut applied only to words another beam reads
+    differently**. On the held-out 250 lines it catches **50.3% of errors at
+    3.7% of correct words flagged**, at 51.8% precision - 5.6 points more
+    errors than the `first_word` rule it replaces (44.8% at 3.3%) for 0.4
+    points more yellow, inside the <= 3-4% target. `low_confidence_flags` now
+    takes the third threshold (`DOUBTFUL_BEAM_THRESHOLD`), and a unit test
+    asserts it agrees with `tune_word_confidence.py`'s `rule_flags` on every
+    combination, so the shipped rule cannot drift from the one the numbers were
+    fitted with. Re-checked on the existing words.csv with no decoding.
+    *(Corrected: this section previously said 50.4%; summary.json says
+    0.5034965, i.e. 50.3%.)*
   - Rationale: the draft is fully editable and the user reads it anyway, so
     missed errors are cheap (they just fix them) while false alarms are
     expensive (they erode trust in the highlighting).
