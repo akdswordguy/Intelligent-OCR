@@ -126,9 +126,124 @@ Target: CER < 10% and WER < 10% on full validation (2,078 lines). Roadmap:
   limits in [docs/FINAL_APP_SPEC.md](docs/FINAL_APP_SPEC.md).
 - Review app: line detection v3 (phone photos), per-word confidence (B1), the
   Word-style review editor (B3), the B2 auto-correct engine and the
-  writer-spelling pass. The app loads
-  `stage1_v3_20261121` with `beam4_suppress` and re-tuned doubtful-word
-  thresholds.
+  writer-spelling pass. The app loads `stage1_v5_20261210` with
+  `beam4_suppress` and the precision-tuned doubtful-word thresholds
+  (0.40 / 0.26). B2 and the writer-spelling pass are still tuned against
+  earlier checkpoints and are marked stale in `src/config.py`.
+
+## Results
+
+The released model is `outputs/checkpoints/stage1_v5_20261210/best_model`
+(`microsoft/trocr-base-stage1`, fine-tuned). Decoder `beam4_suppress`,
+preprocessing `autocontrast_grayscale`, every number below read from the
+`summary.json` the evaluator wrote, never from memory.
+
+**Every decision in this project was made on validation.** The table below is
+what the choices were made on.
+
+| Checkpoint | IAM validation (2,078 lines) | school_notebooks val (451) | 7 real pages, end to end (50) | the same pages, on correct line boxes |
+|---|---|---|---|---|
+| v3 | **3.10% / 7.93%** | 10.08% / 23.85% | 41.05% / **70.46%** | 20.55% / 52.74% |
+| v4 | 4.36% / 10.23% | 7.94% / 19.64% | 41.18% / 73.42% | **20.35% / 51.90%** |
+| **v5 (released)** | 3.22% / 8.10% | **6.39% / 16.76%** | **40.60%** / 74.68% | 20.95% / 52.74% |
+
+CER / WER, case-insensitive, whitespace collapsed. v5 strict (case-sensitive):
+IAM 3.34% / 8.49%, school 6.59% / 17.65%. 0% empty outputs and 0% repeated
+phrases on both line splits. Source:
+`outputs/evaluation/release_20261211/comparison.json`.
+
+### The sealed test splits, read once
+
+Read on 2026-12-11 on the frozen configuration, v5 only, **after** every
+decision had been made. Reported, never used to choose anything.
+
+| Split | Lines | CER | WER | strict |
+|---|---|---|---|---|
+| IAM test | 1,925 | **3.37%** | **9.27%** | 3.53% / 9.80% |
+| school_notebooks test | 505 | 10.78% | 21.33% | 11.04% / 22.60% |
+
+Source: `outputs/evaluation/final_test_20261211/v5/iam_test/` and
+`outputs/evaluation/final_test_20261211_part2/v5/school_notebooks_test/`.
+Both IAM targets - CER and WER under 10% - are met on the sealed split.
+
+### What these numbers mean, and do not mean
+
+- **IAM measures the recogniser, not the product.** IAM lines are clean,
+  well-lit, pre-cropped scans. 3.37% CER there and ~40% on a phone photo of a
+  notebook page are both true and measure different things.
+- **Real handwriting accuracy is a range: ~6-11% CER, ~17-21% WER.**
+  school_notebooks_EN has only **12 writers, split 6 train / 3 val / 3 test**,
+  so each figure above averages three people's handwriting. Per-writer CER over
+  the six held-out writers runs **5.75% to 14.72%** - a 2.6x spread, wider than
+  the 4.4-point gap between the val and test splits, which is itself an
+  accident of which writers landed where. Pooled over all six held-out writers:
+  8.63% / 19.10% (956 lines). A new writer can fall outside the range; three
+  writers cannot represent handwriting.
+- **Half the real-page error is line segmentation, not reading** - 40.60%
+  end to end against 20.95% on line boxes known to be correct.
+- **The 7 real pages are a development signal, not a held-out estimate.** They
+  were read many times while the app was built.
+
+Full discussion: [docs/IMPROVEMENT_PLAN.md](docs/IMPROVEMENT_PLAN.md),
+[docs/REAL_WORLD_PLAN.md](docs/REAL_WORLD_PLAN.md) steps 3 and 4, and the
+known limits in [docs/FINAL_APP_SPEC.md](docs/FINAL_APP_SPEC.md).
+
+## How it works
+
+Everything runs on your machine: one fine-tuned recognition model, no cloud
+service, no account.
+
+```
+page image (photo or PDF)
+  -> straighten          perspective and skew correction (src/inference/page_geometry.py)
+  -> find the lines      text-line boxes in reading order (src/inference/line_detection.py),
+                         each trimmed back to the writing itself
+  -> read each line      TrOCR, fine-tuned (src/inference/trocr_inference.py),
+                         4-beam search, one line at a time
+  -> score each word     the model's own confidence per word (src/inference/word_confidence.py)
+  -> two correction passes
+                         misreadings, where the model was unsure (src/application/autocorrect.py)
+                         writer spelling, over the whole text  (src/application/spellcheck.py)
+  -> review              editable draft, highlights, accept or reject (src/application/review*.py)
+  -> export              Word, PDF, searchable PDF, exact transcript and clean copy
+```
+
+The model is `microsoft/trocr-base-stage1`, fine-tuned on the IAM Handwriting
+Database with writer-independent splits, then on a mixture that adds real-photo
+and synthetic handwriting. `microsoft/trocr-base-handwritten` was deliberately
+**not** used: it had already been fine-tuned on IAM, so an IAM score from it
+would mean nothing.
+
+Two rules shape the whole design. **Raw recognition is never overwritten:** the
+first reading of a page is kept, every change is yours or one you accepted, and
+the review record saves which. And **a correction is a proposal, not an edit:**
+suspected misreadings and suspected spelling slips are shown in different
+colours, the exact transcript keeps what was written, and the clean copy is a
+separate output.
+
+## Reproducing the work
+
+```powershell
+# the released checkpoint (v5); run_config.json in the output records the exact flags and git commit
+.\.venv\Scripts\python.exe scripts\train.py --mix "iam=0.55,gnhk=0.20,school=0.10,synthetic=0.15" `
+  --epoch-lines 17000 --epochs 8 --learning-rate 5e-6 --photo-aug-prob 0.2 --val-cer-limit 0.034 `
+  --init-checkpoint outputs\checkpoints\stage1_v3_20261121\best_model --num-workers 2 `
+  --val-extra-csv data\derived\school_notebooks_en\lines\val.csv --val-extra-subset 200 `
+  --output-dir outputs\checkpoints\stage1_v5_<date>
+
+# the validation comparison that chose it
+.\.venv\Scripts\python.exe scripts\evaluate_release.py --checkpoint v5=outputs\checkpoints\stage1_v5_20261210\best_model `
+  --gt-crops-dir data\derived\user_pages_gt_crops --output-dir outputs\evaluation\release_<date>
+
+# the test splits: one run, only when they are genuinely final (adds --final-test-run to the above)
+```
+
+Tests and a data-integrity audit:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
+.\.venv\Scripts\python.exe scripts\audit_dataset.py
+```
 
 ## Validate the loader
 
