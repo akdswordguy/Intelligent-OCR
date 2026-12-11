@@ -542,6 +542,69 @@ configuration, only when the user asks, through
 `evaluate_release.py --final-test-run "<who asked and why>"`.
 
 
+### Step 4: the sealed test run (2026-12-11) - done, once
+
+v5 only, on the configuration frozen at commit `1053952b`
+(`stage1_v5_20261210/best_model`, `beam4_suppress`, `autocontrast_grayscale`,
+B1 0.40 / 0.26). v3 and v4 were deliberately **not** run: spending a one-time
+reading on checkpoints that are not shipping buys nothing.
+
+Three benchmarks, reported separately because they answer different questions.
+The run was interrupted after the IAM half and resumed with `--skip iam`, so it
+sits in two directories and the IAM test split was read exactly once:
+
+| Benchmark | Lines | CER | WER | strict CER / WER | from |
+|---|---|---|---|---|---|
+| **IAM test** (sealed) | 1,925 | **3.37%** | **9.27%** | 3.53% / 9.80% | `final_test_20261211/v5/iam_test` |
+| **school_notebooks test** (sealed) | 505 | **10.78%** | **21.33%** | 11.04% / 22.60% | `final_test_20261211_part2/v5/school_notebooks_test` |
+| **real pages**, end to end | 50 | **40.60%** | **74.68%** | - | `final_test_20261211_part2/v5/real_pages` |
+| real pages, on correct boxes | 50 | 20.95% | 52.74% | - | same |
+
+0% empty and 0% repeated phrases on both line splits. Punctuation ignored:
+IAM test 3.19% / 7.95%, school test 10.23% / 18.59%.
+
+**IAM: the target is met on the sealed split.** CER 3.37% and WER 9.27%, both
+under the project's 10% goal, with 0.73 WER points of headroom. The same run
+re-read IAM validation under the frozen config and reproduced step 3 to four
+decimals (CER 3.2173%, WER 8.0957%), so the test-validation gap is real and
+small: 0.15 CER points and 1.18 WER points, the ordinary difference between two
+writer-independent IAM splits.
+
+**school_notebooks: test is much harder than val, and val was never a clean
+estimate.** 10.78% / 21.33% on test against 6.39% / 16.76% on val - 4.4 CER
+points. Part of that is the split, and part is **selection bias we built in on
+purpose**: v5's epoch selection used `selection_cer = mean(IAM val CER on 500
+lines, school val CER on 200 lines)`, so school val was an optimisation target,
+not a held-out set. Its 6.39% is therefore optimistic, and **10.78% is the
+honest number for unseen school handwriting**. The two cannot be separated
+without reading the test split again, which is not worth a second reading.
+Note also that the release gate ("school val WER below v4's 19.64%") was and
+should have been decided on val; nothing here changes that decision, and
+nothing here was decided at all.
+
+**Real pages are unchanged from step 3** - byte-identical aggregates and
+per-page numbers (40.60% / 74.68% end to end, 20.95% / 52.74% on gold crops),
+which is the expected result of the same checkpoint and a deterministic beam
+search, and a useful reproducibility check. These pages are not a sealed
+benchmark: they have been read many times, so they are a development signal,
+not an unbiased estimate. The split between 40.60% end to end and 20.95% on
+correct boxes is still the headline: **half the real-page error is line
+segmentation, not reading.**
+
+**Methodology point: one seal was not enforced in code until this run.** Hard
+rule 1 has always sealed the school_notebooks test split, but the guard in
+`scripts/evaluate_ocr_checkpoints.py` only covered `--split test`, i.e. IAM.
+A derived benchmark's test split is reached through `--dataset-csv`, which had
+no guard at all, so `data/derived/school_notebooks_en/lines/test.csv` was
+readable by any ordinary run for the three weeks it existed. **It was never
+read:** across all 29 run manifests written before this one, the splits read
+are IAM validation 21 times, school_notebooks val 7 times, IAM test once
+(this run), school_notebooks test zero times. So the gap was latent, not
+exercised, and no earlier decision is contaminated by it. Both seals are now
+enforced the same way - `--final-test-run "<who asked and why>"` required and
+recorded in the manifest, `--limit` refused - and `tests/test_sealed_test_split.py`
+covers the `--dataset-csv` path.
+
 ### Real pages scored on gold line crops (2026-11-27): half the error is segmentation
 
 The user's pages never had ground-truth line crops, so `recog_gt` was always

@@ -112,6 +112,15 @@ Target: CER < 10% and WER < 10% on full validation (2,078 lines). Roadmap:
   40.60% CER end to end and 20.95% on correct line boxes, i.e. **half the
   page error is still line segmentation, not reading.** See
   [docs/REAL_WORLD_PLAN.md](docs/REAL_WORLD_PLAN.md) §4 and step 3.
+- **Sealed test run done, once (2026-12-11)**, on the frozen configuration,
+  v5 only. Reported, never used to decide anything
+  (`outputs/evaluation/final_test_20261211{,_part2}`):
+  **IAM test (1,925 lines) CER 3.37% / WER 9.27%** - both below the project's
+  10% goal - and **school_notebooks test (505 lines) CER 10.78% / WER 21.33%**.
+  The school test number is the honest one for unseen notebook handwriting:
+  school *val* (6.39%) was an epoch-selection target during v5's training, so
+  it was never a held-out estimate. Real pages are unchanged from step 3.
+  See [docs/REAL_WORLD_PLAN.md](docs/REAL_WORLD_PLAN.md) step 4.
 - Review app: line detection v3 (phone photos), per-word confidence (B1), the
   Word-style review editor (B3), the B2 auto-correct engine and the
   writer-spelling pass. The app loads

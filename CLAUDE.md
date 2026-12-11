@@ -186,6 +186,18 @@ reported result depends on.
   averages 2.8 transforms per image and 0.5 averages 4.0, which is what hurt
   bio2 in v4. Anywhere still saying 0.35 is stale (REAL_WORLD_PLAN section 4
   is right).
+- **The sealed test run is done (2026-12-11), once, v5 only.** Frozen at commit
+  `1053952b`; reported, never used to decide anything.
+  `outputs/evaluation/final_test_20261211/v5/iam_test` and
+  `final_test_20261211_part2/v5/{school_notebooks_test,real_pages}` (the run was
+  interrupted after the IAM half and resumed with `--skip iam`, so IAM test was
+  read exactly once). IAM test (1,925): CER 3.37% / WER 9.27%, strict 3.53% /
+  9.80% - **both project targets met on the sealed split.** school_notebooks
+  test (505): CER 10.78% / WER 21.33%, strict 11.04% / 22.60%. Real pages
+  unchanged from step 3. **Do not re-read either test split.**
+  **school val was an epoch-selection target** (`selection_cer = mean(IAM val
+  CER, school val CER)`), so its 6.39% is optimistic and **10.78% is the honest
+  figure for unseen school handwriting**. Quote the test number for the product.
 - **v4 data mix (2026-11-22).** `src/data/mixture.py` combines IAM
   train (9,350), GNHK train (4,196), school_notebooks train (1,438) and
   synthetic lines; `--mix`, `--epoch-lines`, `--photo-aug-prob` and

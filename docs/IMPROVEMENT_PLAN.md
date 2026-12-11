@@ -343,6 +343,36 @@ so it is the release model.
   (`akd`, `apple`, `complex`) are one or two words each and swing wildly; they
   carry almost no weight in the aggregate.
 
+##### The sealed test run (2026-12-11), read once
+
+The configuration frozen at commit `1053952b`, v5 only, reported never used to
+decide anything (CLAUDE.md hard rule 1). Separate table, as the plan requires:
+
+| Split | Lines | CER | WER | strict CER / WER |
+|---|---|---|---|---|
+| IAM **test** (sealed) | 1,925 | 3.37% | 9.27% | 3.53% / 9.80% |
+| school_notebooks **test** (sealed) | 505 | 10.78% | 21.33% | 11.04% / 22.60% |
+| real pages, end to end | 50 | 40.60% | 74.68% | - |
+
+`outputs/evaluation/final_test_20261211/v5/iam_test/summary.json` and
+`outputs/evaluation/final_test_20261211_part2/v5/{school_notebooks_test,real_pages}`
+(the run was interrupted after the IAM half and resumed with `--skip iam`, so
+the sealed IAM split was read exactly once). 0% empty, 0% repeated phrases.
+
+- **The project target is met on the sealed IAM split:** CER 3.37% and WER
+  9.27%, both below 10%. Validation to test costs 0.15 CER points and 1.18 WER
+  points; the same run reproduced validation to four decimals, so that gap is
+  the splits, not drift.
+- **school_notebooks val was an optimisation target, so its 6.39% was never a
+  held-out estimate.** v5's epoch selection used
+  `mean(IAM val CER, school val CER)`, which means the 200-line school val
+  subset helped choose `best_model`. The sealed test split says **10.78% /
+  21.33%** for unseen school handwriting - 4.4 CER points worse than val, part
+  split difficulty and part the selection bias we accepted deliberately. Quote
+  the test number when describing what the product does on new notebook pages.
+- Real pages reproduced step 3 exactly, which is what a deterministic decoder
+  on an unchanged checkpoint should do.
+
 - **Another short run is not worth it.** v5 was still improving at epoch 8
   (selection CER 4.84% → 4.76%), but the last two epochs each moved it by
   0.0008, exactly the run's own `min_delta`, and the LR had decayed to 0, so
