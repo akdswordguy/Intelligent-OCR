@@ -35,6 +35,12 @@ class ReportTests(unittest.TestCase):
     def tearDown(self) -> None:
         os.environ.pop("INTELLIGENT_OCR_CACHE", None)
         os.environ.pop("INTELLIGENT_OCR_ROOT", None)
+        # Reload after clearing, not just clear: _isolate() reloaded src.config
+        # with a temporary root, and leaving that in place would point every
+        # later test in the suite at a folder this tearDown is about to delete.
+        import importlib
+
+        importlib.reload(importlib.import_module("src.config"))
         self._dir.cleanup()
 
     def _isolate(self) -> None:
@@ -86,6 +92,46 @@ class ReportTests(unittest.TestCase):
         result = json.loads(self.report.read_text(encoding="utf-8"))
         self.assertFalse(result["ok"])
         self.assertIn("boom", json.dumps(result))
+
+    def test_fetch_asks_for_the_missing_assets_and_nothing_else(self) -> None:
+        """The flag's wiring. The download itself is tested in test_model_store.
+
+        Deliberately a spy rather than a real fetch: letting this one run on to
+        the real work costs a torch import and a checkpoint load - 25 seconds in
+        a suite that is run constantly - and proves nothing the dedicated
+        download tests do not already prove.
+        """
+        self._isolate()
+        import src.app_qt.model_store as model_store
+
+        calls: list[tuple] = []
+        original = model_store.ensure
+        model_store.ensure = lambda assets, url, **kwargs: calls.append((assets, url)) or {}
+        try:
+            run_selftest(self.report, None, None, True)
+        finally:
+            model_store.ensure = original
+
+        self.assertEqual(len(calls), 1, "it must ask once, for everything missing")
+        assets, url = calls[0]
+        self.assertEqual(len(assets), 2, "both assets were absent")
+        self.assertEqual(url, model_store.load_manifest()[0])
+        names = [check["check"] for check in json.loads(self.report.read_text())["checks"]]
+        self.assertIn("downloaded what was missing", names)
+
+    def test_fetch_does_not_download_when_nothing_is_missing(self) -> None:
+        self._isolate()
+        import src.app_qt.model_store as model_store
+
+        calls: list[object] = []
+        original_ensure, original_missing = model_store.ensure, model_store.missing
+        model_store.ensure = lambda *a, **k: calls.append(a) or {}
+        model_store.missing = lambda assets: []
+        try:
+            run_selftest(self.report, None, None, True)
+        finally:
+            model_store.ensure, model_store.missing = original_ensure, original_missing
+        self.assertEqual(calls, [], "a second run must not re-download")
 
     def test_it_works_with_no_report_file_asked_for(self) -> None:
         self._isolate()

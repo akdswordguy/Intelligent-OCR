@@ -896,6 +896,9 @@ def run(argv: list[str] | None = None) -> int:
     parser.add_argument("--report", type=Path, help="Where --selftest writes its report.")
     parser.add_argument("--image", type=Path, help="A line crop for --selftest to read.")
     parser.add_argument("--expect", help="The text --selftest should read from --image.")
+    parser.add_argument("--fetch", action="store_true",
+                        help="With --selftest: download a missing model instead of failing, "
+                             "so the first-run experience itself is under test.")
     args = parser.parse_args(argv)
 
     if args.selftest:
@@ -903,7 +906,7 @@ def run(argv: list[str] | None = None) -> int:
         # run over a remote session or in a build pipeline.
         from src.app_qt.selftest import run_selftest
 
-        return run_selftest(args.report, args.image, args.expect)
+        return run_selftest(args.report, args.image, args.expect, args.fetch)
 
     app = QApplication(sys.argv[:1])
     app.setStyleSheet(stylesheet())

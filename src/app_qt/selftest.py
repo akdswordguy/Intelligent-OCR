@@ -28,8 +28,17 @@ class _Stop(Exception):
     """A check failed badly enough that the ones after it cannot mean anything."""
 
 
-def run_selftest(report: Path | None, image: Path | None, expect: str | None) -> int:
-    """Check the build end to end. Returns 0 if everything passed."""
+def run_selftest(
+    report: Path | None, image: Path | None, expect: str | None, fetch: bool = False
+) -> int:
+    """Check the build end to end. Returns 0 if everything passed.
+
+    With ``fetch``, a missing asset is downloaded rather than reported as a
+    failure, which makes this the whole first-run experience under test: the
+    download, the checksum, the install, and then a line read out of what was
+    installed. It is the check to run before publishing a release, and it needs
+    no window, so it can run where there is no display.
+    """
     result: dict[str, object] = {
         "frozen": bool(getattr(sys, "frozen", False)),
         "python": sys.version.split()[0],
@@ -50,6 +59,16 @@ def run_selftest(report: Path | None, image: Path | None, expect: str | None) ->
         record("project root", True, str(PROJECT_ROOT))
         base_url, assets = model_store.load_manifest()
         record("manifest", True, {"path": str(model_store.manifest_path()), "base_url": base_url})
+
+        if fetch and model_store.missing(assets):
+            outstanding = model_store.missing(assets)
+            started = time.perf_counter()
+            model_store.ensure(assets, base_url, announce=lambda text: None)
+            record("downloaded what was missing", True, {
+                "assets": [asset.name for asset in outstanding],
+                "megabytes": round(model_store.total_bytes(outstanding) / 1e6),
+                "seconds": round(time.perf_counter() - started, 1),
+            })
 
         places: dict[str, str] = {}
         for asset in assets:
