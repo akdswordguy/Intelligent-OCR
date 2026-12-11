@@ -103,5 +103,82 @@ class BuildScriptTests(unittest.TestCase):
         self.assertTrue(self.module.SPEC.is_file(), self.module.SPEC)
 
 
+class SpecExcludeTests(unittest.TestCase):
+    """Every exclude in the spec must be a module the app really does not import.
+
+    This test exists because the list was wrong and the build said nothing until
+    it was run: torch.distributed and torch.testing were excluded, `import torch`
+    pulls both in itself, and the packaged app died with ModuleNotFoundError on
+    startup. The check that had passed compared only top-level names, so a
+    dotted exclude was never examined. This one compares full dotted names.
+
+    It imports the app in **the build environment**, in a subprocess. Both halves
+    matter. A subprocess, so the modules the test suite has already loaded cannot
+    mask or add to the answer. The build environment, because an exclude is only
+    true of the environment the app is built in: `accelerate` is imported by
+    transformers when it is installed, as it is in .venv, and is simply not there
+    in .build-venv - excluding it is right for the build and wrong for .venv.
+    """
+
+    _modules: set[str] | None = None
+
+    def spec_excludes(self) -> list[str]:
+        """The exclude list, read out of the spec file by executing just that statement."""
+        import ast
+
+        source = (PROJECT_ROOT / "packaging" / "intelligent_ocr.spec").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        for node in tree.body:
+            if (isinstance(node, ast.Assign)
+                    and any(getattr(target, "id", "") == "excludes" for target in node.targets)):
+                return ast.literal_eval(node.value)
+        self.fail("the spec has no excludes list")
+
+    def build_python(self) -> Path:
+        candidate = PROJECT_ROOT / ".build-venv" / "Scripts" / "python.exe"
+        if not candidate.is_file():
+            self.skipTest("no .build-venv: the excludes are a property of the build environment")
+        return candidate
+
+    def app_modules(self) -> set[str]:
+        """Every module importing the app pulls in, in the build environment."""
+        import json
+        import subprocess
+
+        if SpecExcludeTests._modules is not None:
+            return SpecExcludeTests._modules
+        code = (
+            "import json, sys;"
+            " before=set(sys.modules);"
+            " import src.app_qt.main_window, src.app_qt.worker, src.app_qt.export,"
+            " src.app_qt.selftest, src.app_qt.model_store, src.inference.trocr_inference,"
+            " src.application.mvp_pipeline, src.application.passes,"
+            " src.inference.line_detection, src.inference.page_inference;"
+            " print(json.dumps(sorted(set(sys.modules) - before)))"
+        )
+        result = subprocess.run(
+            [str(self.build_python()), "-c", code], cwd=str(PROJECT_ROOT),
+            capture_output=True, text=True,
+            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr[-1500:])
+        SpecExcludeTests._modules = set(json.loads(result.stdout.strip().splitlines()[-1]))
+        return SpecExcludeTests._modules
+
+    def test_no_exclude_is_a_module_the_app_imports(self) -> None:
+        loaded = self.app_modules()
+        hit = sorted(
+            exclude for exclude in self.spec_excludes()
+            if any(name == exclude or name.startswith(exclude + ".") for name in loaded)
+        )
+        self.assertEqual(hit, [], f"these excludes are imported by the app: {hit}")
+
+    def test_the_excludes_list_is_not_silently_empty(self) -> None:
+        """A parse that found nothing would make the test above pass for free."""
+        excludes = self.spec_excludes()
+        self.assertGreater(len(excludes), 10, excludes)
+        self.assertIn("tkinter", excludes)
+
+
 if __name__ == "__main__":
     unittest.main()

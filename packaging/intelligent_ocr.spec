@@ -50,16 +50,18 @@ hiddenimports = [
     "PySide6.QtMultimediaWidgets",
 ]
 
-# Each exclude below was checked against the app's real import closure in the
-# build environment: nothing here is imported by scripts/run_app.py. Verified by
-# tests/test_qt_draft_editor.py (tkinter) and by importing the app in
-# .build-venv, which has neither accelerate nor optimum installed. An exclude
-# that is not true of the code is a build that fails at runtime.
+# Every exclude below is checked against the app's real import closure by
+# tests/test_packaging.py, comparing *full dotted* module names. That matters:
+# an earlier version of this list excluded torch.distributed and torch.testing,
+# which `import torch` pulls in itself, and a check that only compared top-level
+# names said the list was fine. The built app then failed with
+# ModuleNotFoundError at startup - which is what an exclude that is not true of
+# the code buys you, and why the check now runs in the test suite.
 excludes = [
     # Training, evaluation and research machinery: never run by the app.
     "matplotlib", "pandas", "jiwer", "scipy", "sklearn", "accelerate",
     "optimum", "onnxruntime", "datasets", "tensorboard",
-    "torch.distributed", "torch.testing", "torch.utils.tensorboard",
+    "torch.utils.tensorboard",
     # Qt modules the app does not touch; each is tens of megabytes.
     "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore",
     "PySide6.QtCharts", "PySide6.QtDataVisualization", "PySide6.QtQuick",
