@@ -713,6 +713,59 @@ clean copy, and every change is accepted or rejected by the reader.
 
 
 
+### Cross-phase finding (2026-12-11): post-correction buys little once the recogniser is good
+
+Three separate attempts to recover accuracy *after* recognition were built and
+measured across Phase 3. Their gains shrank as the recogniser improved, to the
+point of irrelevance:
+
+| Post-correction attempt | Model | Baseline | WER gain | CER effect |
+|---|---|---|---|---|
+| N-best + LM rescoring, mixture weights, IAM validation | v2 (CER 5.36%) | 12.31% WER | **-1.05 pts** (-8.5% rel.) | -0.10 pts |
+| ...the same, on overlap-free IAM lines only | v2 | 13.72% WER | -0.67 pts | **+0.03 to +0.20 pts (worse)** |
+| WikiText LM rescoring, school_notebooks val | v4 (CER 7.70%) | 19.36% WER | **-0.06 pts** | **+0.12 pts (worse)** |
+| B2 auto-correct, school_notebooks val | v5 (CER 6.33%) | 16.59% WER | **-0.08 pts** | -0.02 pts |
+
+Sources, in order: `rescore_nbest8_stage1_v2_wiki_iam_20261027/summary.json`,
+the overlap-free table in the Phase 3 step 1 results above,
+`rescore_school_val_v4_wiki_20261127/summary.json`, and
+`autocorrect_school_val_v5_20261211/sweep.json`.
+
+**The conclusion.** On this task, post-correction is worth about one WER point
+when the recogniser is weak and the text is in-domain, and essentially nothing
+once the recogniser is good. The engineering effort belongs in **the model and
+the line segmentation**, not in the text-correction layer. Concretely: half
+the error on real photographed pages is segmentation (end-to-end CER 40.60%
+against 20.95% on gold line crops, REAL_WORLD_PLAN step 3), which is a larger
+prize than every post-correction result in the table put together.
+
+**Why it happens.** A rescorer or corrector can only change a word the model
+was already unsure of, and it has no new evidence about the image - only a
+language prior. As the recogniser gets better, two things happen at once: the
+pool of uncertain words shrinks, and the ones left are increasingly cases where
+the model is right and the prior is wrong. That is also why these methods
+repeatedly trade CER for WER: they swap a near-miss non-word for a real but
+wrong word, which wins the word and loses the characters.
+
+**How much of the one good result was real.** Even the -1.05 point gain on IAM
+is partly an artifact: 9.6% of IAM validation lines occur verbatim in IAM train
+text, and on the overlap-free subset the gain falls to -0.67 points with CER
+getting *worse*. The IAM-train LM was partly recalling copied passages.
+
+**Caveat, so this is not read as more than it is.** The three rows differ in
+model, dataset *and* method, so this is a consistent pattern across settings,
+not a controlled experiment with one variable. A controlled version - the same
+rescorer on v2 and v5 over the same split - was never run, and on this evidence
+would not be worth the GPU time.
+
+**Why it is written down.** These are negative results, and the easy thing
+would be to drop them. They are the reason the project spent its last phase on
+training data and the release model rather than on a cleverer decoder, and
+reporting them is what makes the positive results credible. B2 and the
+writer-spelling pass are still shipped - they are free at inference time and
+retuned so they cannot do damage - but neither is presented as moving the
+headline numbers.
+
 ### Phase 4: Only if Phase 3 falls short
 - **TrOCR-large-stage1 with DoRA/LoRA** (rank 64–256). Full fine-tuning of
   the 558M model does not fit in 8 GB. The WACVW 2025 LoRA-vs-fine-tuning study found DoRA at rank 256

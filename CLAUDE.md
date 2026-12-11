@@ -137,6 +137,13 @@ reported result depends on.
   (6.6% of its lines) and capitals (4.6%). Photo augmentation is not implicated:
   at p=0.5 a clean-trained v3 still reads augmented crops at 3.82% CER
   (`outputs/evaluation/photo_aug_sensitivity_20261127.json`).
+- **Post-correction buys little once the recogniser is good** - a cross-phase
+  finding, recorded in `docs/IMPROVEMENT_PLAN.md`. LM rescoring gained 1.05 WER
+  points on IAM with v2, 0.06 on school val with v4, and B2 gained 0.08 on
+  school val with v5. The effort belongs in the model and the segmentation:
+  half the real-page error is segmentation (40.60% e2e against 20.95% on gold
+  crops), a bigger prize than all three put together. Negative results, kept
+  on purpose.
 - **Rescoring does not reach the product goal.** With v4 and the WikiText LM,
   school_notebooks val WER 19.36% → 19.30% and real pages 71.31% → 69.62%
   end to end; the 8-beam oracle on school val is 13.97% WER. `src/lm/rescore.py`
