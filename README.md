@@ -1,6 +1,126 @@
 # Intelligent OCR
 
-Fine-tuning preparation for **TrOCR Base Stage1** on English handwritten OCR.
+Reads handwritten pages on your own machine and gives you an editable draft.
+
+## What it is
+
+Point it at a photo of a notebook page or a scanned PDF. It straightens the
+page, finds the lines of writing, reads them with a handwriting model, and
+shows you the result as a draft you can edit - with the words it is unsure of
+highlighted, so you know where to look. Then you save it as Word or PDF.
+
+It is a **reading aid, not a transcription service.** On clean scanned lines it
+reads at about 3% character error; on a phone photo of a real notebook page,
+nearer 40% end to end. So expect to correct it. What it saves you is the typing
+and, more usefully, it tells you which words to check: the highlights catch
+about half the errors while flagging under 4% of the correct words
+([Results](#results) has the measurements and their limits).
+
+Everything runs locally. No account, no upload, no cloud service - the model
+file sits on your disk and the page never leaves the machine.
+
+Three things it is not:
+
+- **Not a printed-text OCR.** It is trained on handwriting. Printed text, a
+  calendar header on a diary page, a form's pre-printed labels - it will try to
+  read them and do it badly. Delete those boxes before reading.
+- **Not a layout engine.** It reads lines in reading order. Columns, tables,
+  marginalia and diagrams come out as lines of text.
+- **Not fast.** See [Install and run](#install-and-run) for the real numbers: a
+  page takes seconds on a GPU and minutes on a CPU.
+
+## Install and run
+
+Windows, Python 3.13, and about 4 GB of disk for the environment and the model.
+
+```powershell
+git clone <this repository>
+cd Intelligent-OCR
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+That brings in PyTorch, Transformers, PySide6, Pillow and PyMuPDF. A CUDA build
+of PyTorch is worth having: the app runs on the CPU, but see the speed note
+below.
+
+You also need the fine-tuned checkpoint in
+`outputs/checkpoints/stage1_v5_20261210/best_model` (about 1.4 GB).
+`src/config.py` names it as `APP_CHECKPOINT`; point that at wherever you put it.
+Training it yourself is [Reproducing the work](#reproducing-the-work).
+
+Then:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_app.py                 # open the app
+.\.venv\Scripts\python.exe scripts\run_app.py page.jpg         # with a page already chosen
+.\.venv\Scripts\python.exe scripts\run_app.py --dev            # with the developer menu
+```
+
+**How long a page takes.** Reading is one line at a time, 4-beam search:
+roughly **0.4 s a line on an 8 GB GPU** and **7-10 s a line on a CPU**. A
+25-line page is therefore about 10 seconds on a GPU and **3-4 minutes on a
+CPU**. The progress screen counts lines so the wait is honest rather than a
+spinner, but there is no way around the arithmetic yet - this is the app's worst
+remaining problem. Deleting the boxes you do not want before reading is the one
+lever you have: the cost is per line, so ten fewer boxes is ten fewer lines.
+Greedy decoding was measured as a fix and rejected - 1.8x faster and clearly
+worse ([docs/IMPROVEMENT_PLAN.md](docs/IMPROVEMENT_PLAN.md)).
+
+The first page of a session also pays about 30 seconds to load the model. Later
+pages do not.
+
+## Using it
+
+1. **Choose a page** - a picture, a multi-page PDF, or **Take a picture** with
+   the machine's camera. Fill the frame with the page, square on, in as much
+   light as you have; a dim or angled photo is the single biggest cause of bad
+   readings.
+2. **Check the boxes before reading.** Every line it found is drawn on the page.
+   Delete the ones that are not handwriting you want - printed headers, page
+   numbers, stray marks - and draw a box round anything it missed. This screen
+   exists because deleting a box costs nothing and deleting its text afterwards
+   costs a re-read.
+3. **Read it.** The progress screen names the stage and counts the lines.
+4. **Edit the draft.** The page is on the left with its boxes, your draft on the
+   right, and the two point at each other: click a box to put the cursor in that
+   line, move the cursor to highlight that box. Type anywhere, any time - it is
+   an ordinary text editor that happens to carry highlights.
+
+   Three colours, and they mean different things:
+
+   | Colour | Meaning | Where it shows |
+   | --- | --- | --- |
+   | Yellow | the model was unsure of this word | both versions |
+   | Purple | this looks like a spelling slip by the writer | clean copy only |
+   | Blue | this looks like the wrong word of a confusable pair (*their/there*) | clean copy only |
+
+   Right-click a highlighted word for **Use this correction**, **Keep it as
+   written**, **Never flag this word**, or one of the model's other readings.
+   **F8** walks the flagged words in order. Typing freely in a line drops that
+   line's highlights - the model no longer knows where its words are - and your
+   text is never rewritten.
+
+5. **Fix a bad box without redoing the page.** If a line read badly because its
+   box was cropped too tight, drag or resize the box and re-read **that line
+   only**. Everything else, your own edits included, survives. A line whose box
+   you moved is greyed until you re-read it, so stale text cannot be mistaken
+   for the new reading. Adding a box inserts its line in the right place;
+   deleting one removes its line.
+6. **Save it.** **Save as PDF** or **Save as Word** writes the draft as you left
+   it. If the page has corrections you accepted, it asks which version you want:
+
+   - the **exact transcript** keeps the writer's own spelling, as it is on the page;
+   - the **clean copy** applies the corrections you accepted.
+
+   The File menu also offers a **searchable PDF**: the original page image with
+   the text laid over it invisibly, for when the scan should stay the document
+   and the text is only there to make it findable.
+
+With `--dev` a Developer menu appears, with the checkpoint and decoder in use
+and a full review-record export (JSON: per-word confidences, every proposal and
+every decision). Without it, no confidence number, threshold or checkpoint path
+reaches the screen.
 
 ## Current goal
 
@@ -183,6 +303,45 @@ Both IAM targets - CER and WER under 10% - are met on the sealed split.
   end to end against 20.95% on line boxes known to be correct.
 - **The 7 real pages are a development signal, not a held-out estimate.** They
   were read many times while the app was built.
+
+### Known limits of the app itself
+
+- **A CPU-only machine is slow enough to matter:** 7-10 s a line, so 3-4
+  minutes for a 25-line page. Unsolved.
+- **Printed text is read as handwriting.** There is no printed-vs-handwritten
+  classifier; GNHK's `type: H/P` labels are dataset annotation used to keep
+  printed lines out of training (`src/data/gnhk.py`), not a predictor. Deleting
+  those boxes on the line-review screen is the workaround, and it is also the
+  cheapest speed-up there is.
+- **Line detection is classical, not learnt** (`src/inference/line_detection.py`),
+  and it is where about half the real-page error comes from.
+- **Multi-page PDFs are read one page at a time and the app does not yet
+  advance past the first page.** The worker takes a page position; the window
+  never increments it.
+- **The page is shared between threads by reference, with no lock.** This is
+  the one invariant to know before changing the app's threading. The
+  `DocumentPage` lives in the worker thread, and the window's draft editor holds
+  *the very same* `ReviewWord` objects - not copies. The window mutates word
+  decisions; the worker mutates line text and page structure (`insert_region`,
+  `delete_region`, `reread_region`).
+
+  What makes it safe is narrow, and it is worth stating exactly:
+
+  - every worker job is requested by the window, one at a time, and the worker
+    emits its result before another is accepted;
+  - while a job is in flight the window locks everything that touches page
+    *structure* - the box view and the re-read, add and delete actions (`busy`).
+    The box view is included because dragging a box writes straight into
+    `region.bbox`, which may be the region the worker is cropping;
+  - the draft stays editable during a job, and that is safe only because a word
+    decision mutates one `ReviewWord` and the worker never touches a word
+    outside the line it was asked about.
+
+  **A second worker, a background re-read, or any job the window did not
+  initiate breaks this** - and it breaks silently, as a draft showing a
+  half-updated page, rather than as a crash. Before adding concurrency, either
+  copy the page at the thread boundary or put a lock around it. The same note
+  is at the top of `src/app_qt/worker.py`.
 
 Full discussion: [docs/IMPROVEMENT_PLAN.md](docs/IMPROVEMENT_PLAN.md),
 [docs/REAL_WORLD_PLAN.md](docs/REAL_WORLD_PLAN.md) steps 3 and 4, and the

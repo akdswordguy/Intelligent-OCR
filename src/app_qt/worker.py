@@ -13,9 +13,23 @@ before any time is spent on OCR. ``read_page`` reads the boxes that survived.
 **One model, shared by reference.** The ``DocumentPage`` lives here, and the
 window's editor holds the very same ``ReviewWord`` objects, so a decision the
 reader makes is immediately true of the page the exporter will read. The window
-mutates decisions; this thread mutates text and structure, and only while the
-window is showing that line as busy. There is no lock, and that is the
-arrangement that keeps one of them from drifting from the other.
+mutates word decisions; this thread mutates line text and page structure. There
+is no lock, and that is the arrangement that keeps one of them from drifting
+from the other - but it only holds under three conditions:
+
+* every job here is requested by the window, one at a time, and finishes with a
+  signal before another is accepted;
+* while a job is in flight the window locks everything that touches page
+  structure, the box view included - dragging a box writes into ``region.bbox``,
+  which may be the region being cropped right now;
+* the draft stays editable during a job, which is safe only because a decision
+  mutates one ``ReviewWord`` and this thread never touches a word outside the
+  line it was asked about.
+
+A second worker, a background re-read, or any job the window did not initiate
+breaks all three, and it breaks them silently. Copy the page at the thread
+boundary or lock it before adding concurrency. This is also in the README's
+known limits, so it is read before the code is.
 
 Cancellation is cooperative: ``cancel()`` sets a flag checked between chunks.
 A single ``generate`` call cannot be interrupted, so a cancel lands within one

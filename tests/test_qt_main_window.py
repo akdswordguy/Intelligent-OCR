@@ -119,6 +119,21 @@ class MainWindowTests(unittest.TestCase):
         window.close()
         window.deleteLater()
 
+    def test_the_page_is_locked_while_a_line_is_being_read(self) -> None:
+        """The threading invariant: no box may move while the worker crops one.
+
+        Dragging a box writes straight into region.bbox, and the worker may be
+        cropping that region, so the view is disabled for the duration. The
+        draft is deliberately left editable - see the note in worker.py.
+        """
+        self._show()
+        self.window._on_busy(True)
+        self.assertFalse(self.window.page_view.isEnabled())
+        self.assertFalse(self.window.reread_button.isEnabled())
+        self.assertTrue(self.window.editor.isEnabled(), "typing must not be frozen")
+        self.window._on_busy(False)
+        self.assertTrue(self.window.page_view.isEnabled())
+
     def test_the_progress_bar_counts_lines(self) -> None:
         self.window._on_lines(3, 12)
         self.assertEqual(self.window.bar.maximum(), 12)

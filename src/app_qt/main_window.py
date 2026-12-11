@@ -560,8 +560,16 @@ class MainWindow(QMainWindow):
         self.detail_label.setText(f"Line {min(done + 1, total)} of {total}")
 
     def _on_busy(self, busy: bool) -> None:
+        """Lock the page while the worker is reading a line of it.
+
+        The page view, not only the button: dragging a box writes straight into
+        ``region.bbox``, and the worker may be cropping that very region. The
+        draft stays editable - a word decision is per-object and a re-read takes
+        seconds, which is too long to freeze someone's typing for.
+        """
         self._busy = busy
         self.reread_button.setEnabled(not busy)
+        self.page_view.setEnabled(not busy)
 
     def _on_page_ready(self, result) -> None:
         self.page = result.page

@@ -9,3 +9,7 @@ pillow
 numpy
 tqdm
 jiwer
+# the app (scripts/run_app.py): Qt, with QtMultimedia for the camera
+PySide6
+# PDF input and the searchable-PDF export
+pymupdf
