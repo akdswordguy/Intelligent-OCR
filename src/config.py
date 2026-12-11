@@ -67,13 +67,18 @@ for _bos_prefix, _tag in ((False, "suppress"), (True, "bos_suppress")):
             )
 
 
-# Checkpoint loaded by the desktop review app: Phase 2 recipe rerun at peak LR
-# 1e-5 (stage1_v3, epoch 10, eos_start labels). Full validation,
-# beam4_suppress: CER 3.10%, WER 7.93%, 0% empty
-# (outputs/evaluation/validation_full_stage1_v3_20261121/summary.json).
-# It replaced stage1_v2_20261025/best_model (CER 5.36%, WER 12.43%) on
-# 2026-11-22; the doubtful-word thresholds below were retuned for it.
-APP_CHECKPOINT = PROJECT_ROOT / "outputs" / "checkpoints" / "stage1_v3_20261121" / "best_model"
+# Checkpoint loaded by the desktop review app: the v5 mixture run (stage1_v5,
+# epoch 8 of 8, eos_start labels, IAM 55% / GNHK 20% / school 10% / synthetic
+# 15% at peak LR 5e-6). Full splits, beam4_suppress, from
+# outputs/evaluation/release_20261211/comparison.json:
+#   IAM validation (2,078 lines)      CER 3.22%  WER  8.10%  (strict 3.34% / 8.49%)
+#   school_notebooks val (451 lines)  CER 6.39%  WER 16.76%
+#   real pages (50 lines, end to end) CER 40.60% WER 74.68%
+# It replaced stage1_v3_20261121/best_model on 2026-12-11 on both release
+# gates: IAM CER <= 3.4% and WER < 10%, school WER below v4's 19.64%. v3 is
+# still 0.12 CER points better on IAM; v5 is 3.69 points better on school.
+# The doubtful-word thresholds below were retuned for it.
+APP_CHECKPOINT = PROJECT_ROOT / "outputs" / "checkpoints" / "stage1_v5_20261210" / "best_model"
 
 # Decoders offered in the desktop review app (scripts/run_ocr_app.py). The
 # default won full validation for APP_CHECKPOINT (tied with the n-gram-blocking
@@ -92,14 +97,29 @@ APP_DEFAULT_DECODER = APP_DECODER_CHOICES[0]
 # of a line has its own threshold (the old checkpoints scored it low even when
 # correct; APP_CHECKPOINT does not, so the two are now close).
 # Calibrated with scripts/tune_word_confidence.py on 500 validation lines, seed
-# 13, budget 9% of correct words (APP_CHECKPOINT, APP_DEFAULT_DECODER; fitted on
-# 250 lines, reported on the other 250: 9.2% of correct words flagged, 74.3%
-# of wrong words caught). Retuned for stage1_v3 on 2026-11-22:
-# outputs/evaluation/word_confidence_val500_budget09_stage1_v3_20261122.
-# (stage1_v2 used 0.53 / 0.50 from the 20261027 run.)
-# Re-run the tuning after any retrain or decoder change.
-DOUBTFUL_FIRST_WORD_THRESHOLD = 0.61
-DOUBTFUL_WORD_THRESHOLD = 0.50
+# 13 (APP_CHECKPOINT, APP_DEFAULT_DECODER; the `first_word` rule, which is what
+# low_confidence_flags implements - fitted on 250 lines, reported on the other
+# 250).
+#
+# **Tuned for precision, not recall, since 2026-12-11** (FINAL_APP_SPEC §4).
+# The draft is fully editable and the user reads it anyway, so a missed error is
+# cheap - they just fix it - while a false alarm is expensive, because yellow
+# that is usually wrong stops being read at all. Budget: 3.5% of correct words.
+#   v5, budget 3.5%:  0.40 / 0.26 -> 3.3% of correct words flagged, 44.8% of
+#                     errors caught, 51.6% of flags real
+#                     (word_confidence_val500_budget035_stage1_v5_20261211_v2)
+#   v5, budget 9%:    0.40 / 0.59 -> 9.2% flagged, 77.6% caught, 39.9% real
+#                     (word_confidence_val500_budget09_stage1_v5_20261211)
+# The recall-tuned 9% row is what v3 shipped (0.61 / 0.50, 9.2% flagged, 74.3%
+# caught); moving to 3.5% gives up about a third of the errors caught to flag
+# a third as many words. (stage1_v2 used 0.53 / 0.50 from the 20261027 run.)
+#
+# A third option exists if recall matters more later: the `doubtful` rule
+# (0.25 / 0.25 plus a 0.31 cut on already-doubtful words) caught 50.4% at 3.7%
+# flagged, but it needs a third threshold that low_confidence_flags does not
+# have. Re-run the tuning after any retrain or decoder change.
+DOUBTFUL_FIRST_WORD_THRESHOLD = 0.40
+DOUBTFUL_WORD_THRESHOLD = 0.26
 
 
 # B2 auto-correct (src/application/autocorrect.py). Tuned on school_notebooks
@@ -110,6 +130,14 @@ DOUBTFUL_WORD_THRESHOLD = 0.50
 # The ceiling is what keeps it safe: only words the recogniser is under 30%
 # sure of are candidates at all. Raising it to 0.40 already costs harmful
 # edits. Retune after any retrain, like the B1 thresholds above.
+#
+# **STALE as of 2026-12-11:** these are v4's numbers, and APP_CHECKPOINT is now
+# v5. B1 above was retuned for v5; B2 and the writer-spelling pass below were
+# not. They are gated on OCR confidence, which v5 calibrates differently, so
+# the edit counts above no longer describe what the app will do. The commands
+# are in docs/REAL_WORLD_PLAN.md step 3. Nothing in the sealed test run
+# (step 4) touches either pass - both evaluators score raw OCR - so this does
+# not affect the reported test metrics.
 AUTOCORRECT_CONFIDENCE_CEILING = 0.30
 AUTOCORRECT_MIN_GAIN = 2.0
 AUTOCORRECT_MAX_EDIT_DISTANCE = 1

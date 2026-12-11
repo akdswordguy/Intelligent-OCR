@@ -333,7 +333,13 @@ so it is the release model.
 | name | 3 | 0.3284 | **0.1791** | **0.1791** | 0.5000 | **0.3750** | 0.5000 |
 
   v5 recovers most of v4's `bio2` regression (0.4912 → 0.4324 against v3's
-  0.3647) and keeps v4's gains on `akd` and `name`. The single-line pages
+  0.3647) and keeps v4's gains on `akd` and `name`. **Known issue, flagged and
+  not being chased:** v5 has the best real-page CER and the worst real-page WER
+  of the three, because it inserts spaces inside words v3 kept whole (`aswell`
+  → `as well`, `CSE` → `C B E C`) - 28.3% more words than the reference against
+  v3's 19.0%, on the same amount of ink. One spurious space costs ~0.08% CER
+  but ~0.84% WER, which is the whole divergence. See the "Known issue" block
+  under step 3 in `docs/REAL_WORLD_PLAN.md`. The single-line pages
   (`akd`, `apple`, `complex`) are one or two words each and swing wildly; they
   carry almost no weight in the aggregate.
 

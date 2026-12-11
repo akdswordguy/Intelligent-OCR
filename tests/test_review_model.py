@@ -30,7 +30,12 @@ def _line(confidences, beams=()):
 
 class BuildTests(unittest.TestCase):
     def test_low_confidence_words_become_pending_issues(self):
-        words = build_line_words(0, _line([0.9, 0.2, 0.9, 0.3, 0.9, 0.9], beams=("Dear Sarah, the weather is fire",)))
+        # Relative to the configured threshold, not to literal confidences: these
+        # are retuned per checkpoint (src/config.py) and the behaviour under test
+        # is "below the threshold becomes an issue", not any particular value.
+        from src.config import DOUBTFUL_WORD_THRESHOLD as other
+        low = other - 0.01
+        words = build_line_words(0, _line([0.9, low, 0.9, low, 0.9, 0.9], beams=("Dear Sarah, the weather is fire",)))
         self.assertEqual([w.raw for w in words if w.is_issue], ["Sarah,", "weather"])
         self.assertEqual(words[0].status, NO_ISSUE)
         self.assertEqual(words[5].alternatives, ("fire",))

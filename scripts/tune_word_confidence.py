@@ -127,6 +127,33 @@ def decode(args: argparse.Namespace) -> list[dict]:
     return rows
 
 
+def source_provenance(args: argparse.Namespace) -> dict[str, object]:
+    """Which checkpoint and decoder the words being analysed actually came from.
+
+    In ``--words-csv`` mode nothing is decoded, so ``--checkpoint`` and
+    ``--decoder`` are whatever their defaults happen to be (APP_CHECKPOINT) and
+    describe the *current config*, not the words. Inherit them from the
+    summary.json written beside the words.csv instead, so a re-analysis can
+    never be labelled with the wrong checkpoint (hard rule 7).
+    """
+    if args.words_csv is None:
+        return {"checkpoint": str(args.checkpoint), "decoder": args.decoder,
+                "preprocessing": args.preprocessing}
+    source = args.words_csv.resolve().parent / "summary.json"
+    if not source.is_file():
+        raise SystemExit(
+            f"--words-csv needs the summary.json written beside it to know which checkpoint "
+            f"produced the words; not found: {source}")
+    origin = json.loads(source.read_text(encoding="utf-8"))
+    missing = [key for key in ("checkpoint", "decoder", "preprocessing") if key not in origin]
+    if missing:
+        raise SystemExit(f"{source} does not record {', '.join(missing)}; cannot label the re-analysis.")
+    return {"checkpoint": origin["checkpoint"], "decoder": origin["decoder"],
+            "preprocessing": origin["preprocessing"],
+            "words_csv": str(args.words_csv.resolve()),
+            "reanalysis_of": str(source)}
+
+
 def main() -> None:
     args = parse_args()
     output_dir = args.output_dir.resolve()
@@ -153,9 +180,10 @@ def main() -> None:
     tune_ids = set(line_ids[: len(line_ids) // 2])
     tune = [row for row in rows if row["line_id"] in tune_ids]
     report = [row for row in rows if row["line_id"] not in tune_ids]
+    provenance = source_provenance(args)
     summary: dict[str, object] = {
         "split": "validation", "lines": len(line_ids), "words": len(rows), "seed": args.seed,
-        "checkpoint": str(args.checkpoint), "decoder": args.decoder, "preprocessing": args.preprocessing,
+        **provenance,
         "budget_correct_flagged": args.max_correct_flagged,
         "tune_lines": len(tune_ids), "report_lines": len(line_ids) - len(tune_ids),
         "rules": {},

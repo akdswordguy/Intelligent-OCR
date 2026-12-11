@@ -436,6 +436,47 @@ of GPU for the three (06:56-07:33) and wrote 28 MB.
 (e2e 39.37% / 71.18%, gold crops 19.78% / 49.34%). Full write-up and the
 per-page table: `docs/IMPROVEMENT_PLAN.md` "v5 results".
 
+#### Known issue (2026-12-11): on real pages v5 has the best CER and the worst WER
+
+**Flagged, not being chased.** v5 is the best of the three on real-page CER
+(40.60%, against v3's 41.05%) and the worst on WER (74.68%, against v3's
+70.46%). A model that reads characters better but scores words worse is
+mis-splitting words, and the word counts say exactly that
+(`release_20261211/*/real_pages/pages/*_align.json`, all 7 pages pooled
+against 237 reference words and 1,307 non-space characters):
+
+| | words emitted | vs reference | non-space chars | vs reference |
+|---|---|---|---|---|
+| v3 | 282 | +19.0% | 1,568 | +20.0% |
+| v4 | 293 | +23.6% | 1,587 | +21.4% |
+| v5 | 304 | **+28.3%** | 1,590 | +21.7% |
+
+v5 emits almost exactly as much *ink* as v3 (+21.7% of characters against
++20.0%) but cuts it into 22 more words, and those 22 words come with only 22
+more characters - so they are not hallucinated text, they are **inserted
+spaces inside words v3 kept whole**. The `name` page shows the mechanism
+plainly: `aswell` → `as well`, and `CSE` → `C B E C`.
+
+The metrics amplify this about tenfold. One spurious space costs a single
+character insertion (1 of ~1,300, so +0.08% CER) but turns one correct word
+into a substitution plus an insertion (2 of 237, so +0.84% WER). So the WER
+gap is a real defect, but a small and specific one, and it is **not** evidence
+that v5 reads handwriting worse than v3 - every other benchmark says the
+opposite.
+
+Why it is not worth chasing now:
+- It is confined to the real pages. IAM validation WER *improved* in step 3's
+  terms (8.10%, inside the gate) and school_notebooks val WER fell 7 points.
+- Half the real-page error is still segmentation, not reading (20.95% on
+  correct line boxes against 40.60% end to end), so line detection dominates
+  anything word-spacing could buy.
+- The fix is most likely in the review app rather than the model: a
+  whitespace-merge pass over adjacent short low-confidence tokens, or simply
+  letting the user join words in the editor, which the draft already allows.
+
+Revisit if a later checkpoint's page WER keeps diverging from its CER, or
+once line detection is fixed and spacing becomes the largest remaining term.
+
 The plan as it was prepared, kept for the record:
 
 ### Step 3 as prepared (2026-12-10)

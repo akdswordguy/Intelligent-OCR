@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import argparse
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
 import numpy as np
 
-from scripts.tune_word_confidence import label_words, rule_flags, score
+from scripts.tune_word_confidence import label_words, rule_flags, score, source_provenance
 from src.inference.word_confidence import LineConfidence, WordConfidence, low_confidence_flags
 
 
@@ -39,6 +43,41 @@ class RuleTests(unittest.TestCase):
     def test_score(self) -> None:
         result = score(self.rows, np.array([False, True, False, True]))
         self.assertEqual((result["correct_flagged"], result["wrong_caught"], result["flag_precision"]), (0.0, 1.0, 1.0))
+
+
+class ProvenanceTests(unittest.TestCase):
+    """A --words-csv re-analysis must be labelled with the checkpoint that produced
+    the words, not with whatever APP_CHECKPOINT currently is (hard rule 7)."""
+
+    def _args(self, words_csv: Path | None) -> argparse.Namespace:
+        return argparse.Namespace(words_csv=words_csv, checkpoint=Path("checkpoints/current"),
+                                  decoder="beam4_suppress", preprocessing="autocontrast_grayscale")
+
+    def test_decoding_run_records_its_own_arguments(self) -> None:
+        provenance = source_provenance(self._args(None))
+        self.assertEqual(provenance["checkpoint"], str(Path("checkpoints/current")))
+        self.assertNotIn("reanalysis_of", provenance)
+
+    def test_reanalysis_inherits_the_source_checkpoint(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            source = Path(raw).resolve()   # Windows hands back an 8.3 short path
+            (source / "summary.json").write_text(json.dumps({
+                "checkpoint": "checkpoints/stage1_v5/best_model",
+                "decoder": "beam5_penalty_norepeat3_suppress",
+                "preprocessing": "autocontrast_grayscale"}), encoding="utf-8")
+            words = source / "words.csv"
+            words.write_text("line_id\n", encoding="utf-8")
+            provenance = source_provenance(self._args(words))
+        self.assertEqual(provenance["checkpoint"], "checkpoints/stage1_v5/best_model")
+        self.assertEqual(provenance["decoder"], "beam5_penalty_norepeat3_suppress")
+        self.assertEqual(provenance["reanalysis_of"], str(source / "summary.json"))
+
+    def test_reanalysis_refuses_a_words_csv_with_no_summary_beside_it(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            words = Path(raw) / "words.csv"
+            words.write_text("line_id\n", encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                source_provenance(self._args(words))
 
 
 class CalibratedFlagTests(unittest.TestCase):
