@@ -11,7 +11,7 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from collections.abc import Iterable
-from typing import Any, Literal, Protocol
+from typing import Callable, Any, Literal, Protocol
 import xml.etree.ElementTree as ET
 
 import pymupdf
@@ -292,6 +292,8 @@ def recognize_page(
     autocorrector: Any | None = None,
     spellchecker: Any | None = None,
     grammarchecker: Any | None = None,
+    progress: Callable[[int, int], None] | None = None,
+    chunk_size: int = 4,
 ) -> str:
     """Recognize only user-selected line crops; never guess page segmentation.
 
@@ -309,6 +311,11 @@ def recognize_page(
     neighbouring lines as context, and it never judges a word the OCR itself
     doubts (``GRAMMAR_SKIP_DOUBTFUL``).
 
+    ``progress(done, total)`` is called after each chunk of ``chunk_size``
+    lines. A page is minutes of work on CPU, so the caller needs something
+    truthful to show; recognition still happens in batches, the chunk is just
+    where the count is reported from.
+
     With a recognizer that has ``predict_with_confidence`` (``PresetRecognizer``
     over ``TrOCRInference``), each line also gets B1 word confidences and the
     page gets review words for the editor; the raw text is the best beam.
@@ -322,12 +329,27 @@ def recognize_page(
 
     # Match the selected validation baseline before recognition.
     crops = [preprocess_page(_crop_region(page, region)) for region in page.regions]
+    total = len(crops)
+    step = max(int(chunk_size), 1)
+
+    def report(done: int) -> None:
+        if progress is not None:
+            progress(done, total)
+
+    report(0)
+    lines: list[LineConfidence | None] = []
+    predictions: list[str] = []
     if getattr(inference, "supports_confidence", False):
-        lines: list[LineConfidence | None] = list(inference.predict_with_confidence(crops))
-        predictions = [line.text for line in lines]
+        for start in range(0, total, step):
+            chunk = list(inference.predict_with_confidence(crops[start : start + step]))
+            lines.extend(chunk)
+            predictions.extend(line.text for line in chunk)
+            report(len(predictions))
     else:
-        lines = [None] * len(crops)
-        predictions = [inference.predict_image(crop) for crop in crops]
+        for index, crop in enumerate(crops, start=1):
+            lines.append(None)
+            predictions.append(inference.predict_image(crop))
+            report(index)
 
     dictionary = list(user_dictionary)
     # The speller reads the page as running text, not as unrelated lines.
