@@ -69,6 +69,8 @@ class ReviewWord:
     char_span: tuple[int, int] = (0, 0)  # [start, end) in the raw line text
     spelling: Suggestion | None = None  # suspected writer misspelling (tracked change)
     spelling_status: str = NO_ISSUE
+    grammar: Suggestion | None = None  # suspected confused word (tracked change, third colour)
+    grammar_status: str = NO_ISSUE
     final: str = ""
     status: str = NO_ISSUE
     history: list[str] = field(default_factory=list)  # decisions in order, for the audit trail
@@ -80,6 +82,8 @@ class ReviewWord:
             self.status = PENDING
         if self.spelling is not None and self.spelling_status == NO_ISSUE:
             self.spelling_status = PENDING
+        if self.grammar is not None and self.grammar_status == NO_ISSUE:
+            self.grammar_status = PENDING
 
     @property
     def key(self) -> str:
@@ -87,11 +91,15 @@ class ReviewWord:
 
     @property
     def is_issue(self) -> bool:
-        return self.status == PENDING or self.spelling_pending
+        return self.status == PENDING or self.spelling_pending or self.grammar_pending
 
     @property
     def spelling_pending(self) -> bool:
         return self.spelling is not None and self.spelling_status == PENDING
+
+    @property
+    def grammar_pending(self) -> bool:
+        return self.grammar is not None and self.grammar_status == PENDING
 
     @property
     def exact(self) -> str:
@@ -100,9 +108,17 @@ class ReviewWord:
 
     @property
     def clean(self) -> str:
-        """The clean-copy reading: the spelling fix unless the user rejected it."""
+        """The clean-copy reading: the spelling or grammar fix unless the user rejected it.
+
+        The two cannot both fire on one word - the spelling pass only acts on
+        words no lexicon holds, the grammar pass only on a fixed list of very
+        common ones - but spelling wins if they ever do, because it is about
+        what the word *is* rather than which word belongs.
+        """
         if self.spelling is not None and self.spelling_status in (PENDING, ACCEPTED):
             return self.spelling.proposed
+        if self.grammar is not None and self.grammar_status in (PENDING, ACCEPTED):
+            return self.grammar.proposed
         return self.final
 
     def reading(self, view: str = EXACT) -> str:
@@ -132,6 +148,9 @@ class ReviewWord:
         if changed and self.spelling_pending:
             self.spelling_status = REJECTED
             self.history.append("spelling_dropped")
+        if changed and self.grammar_pending:
+            self.grammar_status = REJECTED
+            self.history.append("grammar_dropped")
 
     # Each decision returns the new final reading so the editor can update its text.
     def keep_original(self) -> str:
@@ -166,6 +185,8 @@ class ReviewWord:
         self._set(self.final, IGNORED)
         if self.spelling_pending:
             self.reject_spelling()
+        if self.grammar_pending:
+            self.reject_grammar()
         return self.final
 
     # Spelling decisions are separate: they change the clean copy, never the
@@ -184,6 +205,22 @@ class ReviewWord:
         self.history.append("spelling_rejected")
         return self.clean
 
+    # Grammar decisions behave exactly like spelling ones: the clean copy
+    # changes, the exact transcript never does, and the OCR status is untouched.
+    def accept_grammar(self) -> str:
+        if self.grammar is None:
+            return self.clean
+        self.grammar_status = ACCEPTED
+        self.history.append("grammar_accepted")
+        return self.clean
+
+    def reject_grammar(self) -> str:
+        if self.grammar is None:
+            return self.clean
+        self.grammar_status = REJECTED
+        self.history.append("grammar_rejected")
+        return self.clean
+
     def to_record(self) -> dict[str, object]:
         return {
             "line": self.line,
@@ -195,6 +232,10 @@ class ReviewWord:
             "alternatives": list(self.alternatives),
             "suggestion": None if self.suggestion is None else {
                 "proposed": self.suggestion.proposed, "reason": self.suggestion.reason, "source": self.suggestion.source,
+            },
+            "grammar": None if self.grammar is None else {
+                "proposed": self.grammar.proposed, "reason": self.grammar.reason,
+                "source": self.grammar.source, "decision": self.grammar_status,
             },
             "spelling": None if self.spelling is None else {
                 "proposed": self.spelling.proposed, "reason": self.spelling.reason, "source": self.spelling.source,
@@ -388,6 +429,18 @@ def spelling_changes(words: Iterable[ReviewWord]) -> list[dict[str, object]]:
             "decision": word.spelling_status, "applied": word.clean != word.exact,
         }
         for word in words if word.spelling is not None
+    ]
+
+
+def grammar_changes(words: Iterable[ReviewWord]) -> list[dict[str, object]]:
+    """Every tracked grammar change on a page, for the export record."""
+    return [
+        {
+            "line": word.line, "word": word.index, "exact": word.exact,
+            "clean": word.grammar.proposed, "reason": word.grammar.reason,
+            "decision": word.grammar_status, "applied": word.clean != word.exact,
+        }
+        for word in words if word.grammar is not None
     ]
 
 

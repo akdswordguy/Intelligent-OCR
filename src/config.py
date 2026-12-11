@@ -224,6 +224,53 @@ SPELLCHECK_REQUIRE_UNSEEN = True
 SPELLCHECK_LM = AUTOCORRECT_LM
 
 
+# Grammar pass by confusion set (src/application/grammar.py), Route A of
+# FINAL_APP_SPEC's grammar section. Proposes a different member of a fixed
+# confusion group ("their"/"there"/"they're") when the LM prefers it by
+# GRAMMAR_MIN_GAIN nats of context log-probability.
+#
+# It exists because the spelling pass cannot reach these words at all: that
+# pass only touches words the LM has never seen, and every member of every
+# confusion set is among the commonest words in English.
+#
+# Tuned for precision on 2026-12-11, the same way SPELLCHECK_MIN_GAIN was: a
+# wrong suggestion is worse than a missed one, because it reads as if it
+# belonged. Two measurements, scripts/evaluate_grammar.py
+# (outputs/evaluation/grammar_v1_20261211/summary.json):
+#
+#   benchmarks/grammar_confusion_v1.csv, 50 hand-written lines, 36 with an error
+#     gain   said  fixed  wrong  misleading  precision  recall
+#      4.0     25     24      0           1      96.0%   66.7%
+#      6.0     20     19      0           1      95.0%   52.8%
+#      8.0     15     15      0           0     100.0%   41.7%
+#     10.0      8      8      0           0     100.0%   22.2%
+#
+#   control: IAM validation transcripts, 2,078 lines / 16,095 words of ordinary
+#   correct English, where every proposal is a candidate false alarm
+#      4.0     11 proposals (0.68 per 1000 words)  - hand-checked: 9 false alarms,
+#                                                    2 real errors in the source
+#      6.0      1 proposal  (0.06)                 - a false alarm
+#      8.0      0 proposals (0.00)
+#
+# **8.0 is chosen.** It is the lowest threshold with no damage on either
+# sample. The control is what decided it: on the 50-line set, 4.0 also shows
+# zero correct words changed, but that set has only 14 correct lines (~120
+# words) and simply cannot see a false-alarm rate. 16,095 words of real English
+# can, and at 4.0 it finds roughly one spurious highlight per 1,800 words -
+# about one per page. The hand-built set alone would have chosen 4.0 and been
+# wrong.
+#
+# Recall is therefore 41.7% on the error set, and that number is optimistic:
+# the set was written by the same hand that chose the threshold.
+GRAMMAR_MIN_GAIN = 8.0
+GRAMMAR_MAX_ALTERNATIVES = 4
+# The same LM as B2 and the spelling pass. Never an IAM-train LM: it partly
+# recalls IAM passages (IMPROVEMENT_PLAN Phase 3).
+GRAMMAR_LM = AUTOCORRECT_LM
+# Off until the measured numbers justify it; see FINAL_APP_SPEC.
+GRAMMAR_ENABLED = False
+
+
 # Phase 2 training recipe (docs/IMPROVEMENT_PLAN.md section 4). Training and
 # inference share these through scripts/train.py, IAMTrOCRDataset and the
 # ocr_recipe.json file saved next to every new checkpoint.

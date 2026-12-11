@@ -74,6 +74,9 @@ but moves out of the main path (an "fix layout" option for when it goes wrong).
   "add to dictionary".
 - Writer-spelling suggestions use a **different colour** from OCR-uncertainty,
   and are also kept sparse.
+- A **third colour** marks a suspected confused word (their/there, has/have).
+  See "Grammar correction" below for the pass, its measured numbers and why
+  it is off by default.
 
 ### 5. Export
 - **PDF** and **Word (.docx)** from the edited draft, in one click each.
@@ -89,6 +92,134 @@ this needs a deliberate pass.
 **The framework is PySide6** (decided 2026-12-11, see below). The paragraph
 this replaces offered a choice between simplifying Tkinter and moving to a web
 UI; neither was taken.
+
+## Grammar correction
+
+Three passes now read the draft, and they do not overlap:
+
+| Pass | Asks | Acts on |
+|---|---|---|
+| B2 auto-correct | did the model misread? | words the recogniser is unsure of |
+| writer spelling | did the writer misspell? | words no lexicon holds |
+| **grammar (new)** | **is this the wrong word?** | **a fixed list of confusable words** |
+
+The grammar pass exists because the other two **structurally cannot** see a
+their/there error. B2 only looks at low-confidence words; the spelling pass
+only acts on words the LM has never seen, and every member of every confusion
+set is among the commonest words in English. A correctly spelled word in the
+wrong place passes both.
+
+### Route A: confusion sets (built 2026-12-11)
+
+`src/application/grammar.py`. 36 groups, 84 words: homophones
+(their/there/they're, your/you're, its/it's, to/too, then/than, lose/loose,
+affect/effect, ...), agreement (is/are, has/have, does/do), irregular
+participles (know/knew/known, write/wrote/written, ...) and a/an. A member of
+the group is proposed only when it beats what the writer wrote by
+`GRAMMAR_MIN_GAIN` nats under the same WikiText LM the other passes use.
+
+**Candidates come from the fixed list, never from the lexicon.** That is the
+safety argument: an edit-distance search over real words would propose `form`
+for `from` everywhere. The pass can be wrong about *which* member belongs, but
+never about what it is choosing between. No proper nouns and no content words
+are in any group, so it cannot rewrite a name or a technical term.
+
+### Measured before enabling (`scripts/evaluate_grammar.py`)
+
+Two samples, because one of them is not enough.
+
+**`benchmarks/grammar_confusion_v1.csv`** - 50 hand-written lines, 36 with a
+deliberate error, 14 already correct:
+
+| min_gain | proposals | fixed | correct text changed | misleading | precision | recall |
+|---|---|---|---|---|---|---|
+| 4.0 | 25 | 24 | **0** | 1 | 96.0% | 66.7% |
+| 6.0 | 20 | 19 | **0** | 1 | 95.0% | 52.8% |
+| **8.0** | **15** | **15** | **0** | **0** | **100.0%** | **41.7%** |
+| 10.0 | 8 | 8 | 0 | 0 | 100.0% | 22.2% |
+
+**Control: 2,078 IAM validation transcripts, 16,095 words of ordinary correct
+English**, where every proposal is a candidate false alarm:
+
+| min_gain | proposals | per 1,000 words |
+|---|---|---|
+| 4.0 | 11 | 0.68 |
+| 6.0 | 1 | 0.06 |
+| **8.0** | **0** | **0.00** |
+
+**`GRAMMAR_MIN_GAIN = 8.0`.** It is the lowest threshold with no damage on
+either sample.
+
+**The control is what chose it, and the hand-built set would have chosen
+wrong.** On the 50 lines, 4.0 also shows zero correct words changed, so that
+set alone says "use 4.0 and get 66.7% recall". It says that because it holds
+only 14 correct lines, about 120 words - far too little to see a false-alarm
+rate. 16,095 words can: at 4.0 the pass fires 11 times on correct English, and
+hand-checking those eleven found **9 false alarms and 2 real errors in the
+source text** (`these three men has a date with destiny`). Nine spurious
+highlights per 16,000 words is roughly one per page.
+
+### Honest limits of these numbers
+
+- **Recall of 41.7% is optimistic.** The error set was written by the same
+  hand that chose the threshold, and every error in it is reachable by the
+  confusion sets by construction (a unit test enforces that). Real writing
+  contains grammar errors this pass can never see.
+- **The threshold was tuned on the set it is reported on.** Only the IAM
+  control is independent, and it measures false alarms, not fixes.
+- **A page is ~300 words**, so at 8.0 the expected number of grammar
+  highlights on a clean page is near zero, and on a page with real confusions
+  it is a handful. That is the intended behaviour: sparse, like the other two.
+
+### How it appears
+
+A **third highlight colour** (blue, against yellow for OCR doubt and purple
+for spelling), one more tracked change. Precedence when more than one applies:
+OCR uncertainty, then spelling, then grammar - if we are unsure what the word
+*says*, which word belongs comes last. Accept or reject per word from the
+click menu, F8 steps through it with the others.
+
+**The exact transcript is never altered.** Like the spelling pass, an accepted
+grammar change appears only in the clean copy, and the export writes both.
+Nothing is ever applied silently.
+
+### Default: off until you decide
+
+`GRAMMAR_ENABLED = False`. The numbers above are the case for turning it on;
+the decision is deliberate rather than implied by the code landing.
+
+### Route B (future work): a neural grammar model in ONNX
+
+A small sequence-to-sequence grammar corrector - T5-small or similar, trained
+on a GEC corpus such as C4_200M or JFLEG - exported to ONNX and run beside the
+recogniser.
+
+**What it would buy.** Everything Route A cannot reach: agreement at a
+distance ("the list of items *are*"), tense consistency across a sentence,
+missing or wrong articles, preposition choice, word order, run-on sentences.
+Route A is limited to a substitution from a fixed list; Route B rewrites.
+
+**What it would cost.**
+
+- **A few hundred MB.** T5-small is ~240 MB at fp32, ~60 MB at int8 - on top
+  of the recogniser's 1.5 GB. The int8 result for TrOCR in this project
+  (6.93% CER against 1.00%) is a warning that quantisation has to be measured,
+  not assumed.
+- **CPU time.** Another encoder-decoder with its own beam search, on a machine
+  already taking 7-10 s per line. Likely the larger practical obstacle.
+- **It can change meaning.** This is the real risk and the reason it is not
+  Route A. A GEC model rewrites a whole sentence and will happily "fix"
+  technical writing, unusual but correct phrasing, or a student's own voice
+  into something blander and sometimes different in substance. Route A cannot
+  do this: it swaps one word for another from a list of two or three, and the
+  reader sees exactly what changed.
+- **Word-level tracked changes get harder.** The app's whole review model is
+  per word. A sentence rewrite does not map onto that without a diff step, and
+  a diff of a rewritten sentence is often unreadable as a set of word changes.
+
+**If it is ever built**, it should be a second opinion shown per sentence and
+off by default, measured the same way Route A was: proposals judged by hand
+against a control of correct text, never by CER or WER.
 
 ## Framework: PySide6 (decided 2026-12-11)
 

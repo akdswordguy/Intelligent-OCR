@@ -11,6 +11,9 @@ Highlights, by *why* the word is marked:
 - purple background: a suspected **writer** misspelling (src.application.spellcheck).
   It is a tracked change: the exact transcript keeps the word as written, and
   only the clean copy shows the correction;
+- blue background: a suspected **confused word** - their/there, has/have
+  (src.application.grammar). Also a tracked change, with the same rule: the
+  exact transcript is never altered;
 - grey background: word the user changed (picked an alternative or typed);
 - blue outline: the issue currently selected with Next / Previous.
 
@@ -43,16 +46,26 @@ from src.application.review import (
     reject_all,
 )
 
-STYLE_TAGS = ("doubtful", "suggested", "spelling", "edited")
+STYLE_TAGS = ("doubtful", "suggested", "spelling", "grammar", "edited")
 
 
 def style_for(word: ReviewWord) -> str | None:
-    """The one highlight a word gets. OCR uncertainty outranks a spelling flag:
-    if we are not sure what the word *says*, how it is spelled comes second."""
+    """The one highlight a word gets, in order of precedence.
+
+    OCR uncertainty outranks everything: if we are not sure what the word
+    *says*, how it is spelled or whether it is the right word comes second.
+    Spelling outranks grammar for the same reason one step down - a word that
+    is not a word is a bigger problem than a word in the wrong place. In
+    practice the two never collide, because the spelling pass only acts on
+    words no lexicon holds and the grammar pass only on a fixed list of very
+    common ones.
+    """
     if word.status == PENDING:
         return "suggested" if word.suggestion is not None else "doubtful"
     if word.spelling is not None and word.spelling_status in (PENDING, ACCEPTED):
         return "spelling"
+    if word.grammar is not None and word.grammar_status in (PENDING, ACCEPTED):
+        return "grammar"
     if word.status in (EDITED, REPLACED):
         return "edited"
     return None
@@ -95,6 +108,7 @@ class ReviewEditor(ttk.Frame):
         self.text.tag_configure("doubtful", background="#fff2a8")
         self.text.tag_configure("suggested", underline=True, foreground="#0b6e2e")
         self.text.tag_configure("spelling", background="#ead9ff", foreground="#4b2a7b")
+        self.text.tag_configure("grammar", background="#d6e8ff", foreground="#1c3f6e")
         self.text.tag_configure("edited", background="#e3e3e3", foreground="#444444")
         self.text.tag_configure("current", borderwidth=1, relief=tk.SOLID, background="#cfe3ff")
         self.text.tag_configure("line_focus", background="#f4f8ff")
@@ -325,6 +339,14 @@ class ReviewEditor(ttk.Frame):
             if word.spelling_status == PENDING or word.spelling_status == ACCEPTED:
                 menu.add_command(label=f"Spelling: keep '{word.exact}' as written",
                                  command=lambda: self._decide(word, word.reject_spelling))
+        if word.grammar is not None:
+            # Also a tracked change: the exact transcript is never altered.
+            if word.grammar_status != ACCEPTED:
+                menu.add_command(label=f"Grammar: use '{word.grammar.proposed}' in the clean copy",
+                                 command=lambda: self._decide(word, word.accept_grammar))
+            if word.grammar_status in (PENDING, ACCEPTED):
+                menu.add_command(label=f"Grammar: keep '{word.exact}' as written",
+                                 command=lambda: self._decide(word, word.reject_grammar))
         menu.add_command(label=f"Keep original '{word.raw}'", command=lambda: self._decide(word, word.keep_original))
         menu.add_command(label="Edit…", command=lambda: self._edit(word))
         menu.add_command(label="Add to dictionary", command=lambda: self._add_to_dictionary(word))
