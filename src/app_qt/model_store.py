@@ -76,10 +76,16 @@ MANIFEST = manifest_path()
 
 
 def load_manifest(path: Path | None = None) -> tuple[str, list[Asset]]:
-    """The publishing base URL and the assets, from ``packaging/assets.json``."""
+    """The publishing base URL and the assets, from ``packaging/assets.json``.
+
+    ``INTELLIGENT_OCR_BASE_URL`` overrides the URL, so an installed app can be
+    pointed at a mirror, a local copy of the archives or a company file share
+    without being rebuilt. The checksums are not overridable: where the files
+    come from is a deployment choice, whether they are the right files is not.
+    """
     data = json.loads(Path(path or manifest_path()).read_text(encoding="utf-8"))
     assets = [Asset(**entry) for entry in data["assets"]]
-    return data.get("base_url", ""), assets
+    return os.environ.get("INTELLIGENT_OCR_BASE_URL") or data.get("base_url", ""), assets
 
 
 def cache_root() -> Path:

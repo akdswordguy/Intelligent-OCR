@@ -16,15 +16,15 @@
       "name": "the handwriting model",
       "install_as": "outputs/checkpoints/stage1_v5_20261210/best_model",
       "archive": "stage1_v5_20261210_best_model.zip",
-      "sha256": "",
-      "bytes": 0
+      "sha256": "1317297c98b169e1d9016964fdd40bb50c3ec1310419959a3d4bebdaddb86df4",
+      "bytes": 1427653804
     },
     {
       "name": "the language model",
       "install_as": "outputs/lm/wikitext103_3gram_20261027",
       "archive": "wikitext103_3gram_20261027.zip",
-      "sha256": "",
-      "bytes": 0
+      "sha256": "408fbdc0fc8f0d402d9d49cefb8d1586b87a8730602a2c8f450717cb759b67a9",
+      "bytes": 87100550
     }
   ]
 }

@@ -50,6 +50,18 @@ class ManifestTests(unittest.TestCase):
             del sys._MEIPASS
         self.assertEqual(model_store.manifest_path(), model_store.MANIFEST)
 
+    def test_the_base_url_can_be_overridden_without_a_rebuild(self) -> None:
+        """A mirror or a local copy is a deployment choice; the checksums are not."""
+        import os
+
+        os.environ["INTELLIGENT_OCR_BASE_URL"] = "https://example.invalid/mirror"
+        try:
+            base_url, assets = model_store.load_manifest()
+        finally:
+            os.environ.pop("INTELLIGENT_OCR_BASE_URL")
+        self.assertEqual(base_url, "https://example.invalid/mirror")
+        self.assertTrue(all(asset.sha256 for asset in assets), "checksums must still be the file's")
+
     def test_an_asset_describes_itself_in_megabytes(self) -> None:
         asset = Asset("the handwriting model", "outputs/x", "x.zip", "abc", 1_544_000_000)
         self.assertEqual(asset.label, "the handwriting model (1,544 MB)")
