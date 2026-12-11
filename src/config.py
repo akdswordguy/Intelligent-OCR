@@ -50,6 +50,14 @@ DECODERS: dict[str, dict[str, object]] = {
 # Phase 3 n-best lists for LM rescoring: 8 beams, all returned (evaluator --nbest 8).
 DECODERS["beam8_suppress"] = decoder_preset(num_beams=8, max_new_tokens=PHASE1_MAX_NEW_TOKENS, suppress_special=True)
 
+# Greedy for an eos_start checkpoint. Identical to beam4_suppress in every
+# setting but the beam count, so a comparison of the two isolates beam search
+# alone; the plain "greedy" preset above differs in max_new_tokens and
+# suppress_special as well and does not fit an eos_start checkpoint.
+DECODERS["greedy_suppress"] = decoder_preset(
+    num_beams=1, max_new_tokens=PHASE1_MAX_NEW_TOKENS, suppress_special=True
+)
+
 for _bos_prefix, _tag in ((False, "suppress"), (True, "bos_suppress")):
     DECODERS[f"beam4_{_tag}"] = decoder_preset(
         max_new_tokens=PHASE1_MAX_NEW_TOKENS, suppress_special=True, bos_prefix=_bos_prefix

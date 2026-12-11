@@ -800,6 +800,38 @@ writer-spelling pass are still shipped - they are free at inference time and
 retuned so they cannot do damage - but neither is presented as moving the
 headline numbers.
 
+### Beam 4 earns its cost (2026-12-11): greedy is 1.8x faster and clearly worse
+
+Beam search is the obvious thing to drop when a 25-line page takes minutes, so it
+was measured rather than assumed. `greedy_suppress` was added to `src/config.py`
+as a preset identical to `beam4_suppress` in every setting but the beam count, so
+the comparison isolates beam search alone. v5, full splits, GPU, batch 8
+(`outputs/evaluation/decoder_speed_20261211/`):
+
+| Split | Decoder | CER | WER | strict CER / WER | wall clock |
+| --- | --- | --- | --- | --- | --- |
+| IAM validation (2,078) | beam4_suppress | 3.22% | 8.10% | 3.34% / 8.49% | 5:22 |
+| IAM validation (2,078) | greedy_suppress | 3.49% | 8.93% | 3.62% / 9.34% | 3:02 |
+| school_notebooks val (451) | beam4_suppress | 6.39% | 16.76% | 6.59% / 17.65% | 2:28 |
+| school_notebooks val (451) | greedy_suppress | 7.35% | 18.91% | 7.54% / 19.78% | 0:48 |
+
+**Greedy is not worth it.** It costs 0.27 CER / 0.83 WER points on IAM and
+0.96 / 2.15 on school handwriting - the school WER regression alone is larger
+than everything LM rescoring, B2 and the spelling pass have ever gained put
+together. And the saving is smaller than the arithmetic suggests: 4 beams cost
+about 4x the decoder compute, but the encoder runs once either way and the
+batch is already saturating the GPU, so the measured speedup is **1.8x on IAM**
+(5:22 -> 3:02), not 4x. On school val it looks like 3.1x, but that split's
+lines are shorter and more of its decodes run to `max_new_tokens`.
+
+The beam4 figures reproduce `release_20261211` exactly (3.22% / 8.10% and
+6.39% / 16.76%), which is the run's own sanity check.
+
+So the speed problem has to be solved somewhere other than the beam count.
+`scripts/benchmark_decode_speed.py` is the harness for the rest of it (engine x
+device x decoder x batch size); the CPU and ONNX half of that table has not been
+run yet.
+
 ### Phase 4: Only if Phase 3 falls short
 - **TrOCR-large-stage1 with DoRA/LoRA** (rank 64–256). Full fine-tuning of
   the 558M model does not fit in 8 GB. The WACVW 2025 LoRA-vs-fine-tuning study found DoRA at rank 256

@@ -164,6 +164,15 @@ reported result depends on.
   never judges a word the OCR doubts; it changes nothing at 8.0 and is there for
   if the threshold moves. Recall of 41.7% is optimistic by construction - see
   the method note in `docs/IMPROVEMENT_PLAN.md`.
+- **Beam 4 stays; greedy is 1.8x faster and clearly worse** (2026-12-11,
+  `outputs/evaluation/decoder_speed_20261211/`). New preset `greedy_suppress`
+  differs from `beam4_suppress` only in beam count. v5, full splits: IAM val
+  3.49% / 8.93% against 3.22% / 8.10%; school val 7.35% / 18.91% against
+  6.39% / 16.76%. The school WER cost (2.15 points) exceeds every
+  post-correction gain combined. The speedup is 1.8x, not 4x, because the
+  encoder runs once either way. **The page-speed problem is still open** and
+  must be solved elsewhere; `scripts/benchmark_decode_speed.py` is the harness
+  for engine x device x batch size, not yet run.
 - **Post-correction buys little once the recogniser is good** - a cross-phase
   finding, recorded in `docs/IMPROVEMENT_PLAN.md`. LM rescoring gained 1.05 WER
   points on IAM with v2, 0.06 on school val with v4, and B2 gained 0.08 on
