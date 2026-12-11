@@ -127,6 +127,74 @@ to satisfy this is to use PyInstaller's **one-folder** build (`--onedir`, not
 to ship the PySide6 and Qt licence texts with it. Decide this before the first
 release build, not after.
 
+## Runtime: ONNX Runtime, fp32 (measured 2026-12-11)
+
+The packaged app runs the model on **ONNX Runtime, not PyTorch**, so the
+bundle carries ~15 MB of runtime instead of ~800 MB (CPU torch) or ~2.5 GB
+(CUDA torch). Training stays in `.venv` with PyTorch; `.build-venv` is the
+packaging environment and deliberately has no torch in it. The export is also
+what a mobile phase would need, so the work is not thrown away.
+
+Measured with `scripts/benchmark_onnx.py` on 50 IAM validation lines,
+`beam4_suppress`, `autocontrast_grayscale`, all three on **CPU**
+(`outputs/evaluation/onnx_benchmark_20261211/summary.json`):
+
+| Engine | CER | WER | s/line | Weights | Identical to PyTorch |
+|---|---|---|---|---|---|
+| PyTorch (CPU) | 1.00% | 3.33% | 7.62 | 1,468 MB | - |
+| **ONNX fp32** | **1.00%** | **3.33%** | 10.25 | 1,475 MB | **50 / 50 lines** |
+| ONNX int8 (dynamic, AVX2) | 6.93% | 13.89% | 11.79 | 379 MB | 22 / 50 lines |
+
+**fp32 ships.** It reproduces the checkpoint exactly - identical output on all
+50 lines, not merely similar error rates - so nothing about the release numbers
+has to be re-measured for the packaged app.
+
+**int8 is rejected.** Dynamic int8 quantisation costs **5.9 CER points**, a
+seven-fold increase, and changes the reading of 28 of 50 lines. The 383 MB
+download is not worth a model that reads visibly worse. (A first int8 run was
+invalid: the quantiser writes `*_quantized.onnx` and ONNX Runtime silently
+failed to load those names. The figures above are from the renamed files,
+which load cleanly.) If the download size has to come down later, the thing to
+try is quantising the **encoder only** and leaving the decoder at fp32, which
+was not tested.
+
+### Two expectations that did not hold
+
+1. **fp32 ONNX is not smaller than the checkpoint.** 1,475 MB against
+   1,472 MB - fp32 is fp32. The saving is entirely in the runtime libraries,
+   not the weights. The first-run download is therefore ~1.5 GB, not the few
+   hundred MB that "ONNX instead of torch" suggests.
+2. **ONNX is slower here, not faster.** fp32 runs at **0.74x** PyTorch's CPU
+   speed and int8 at 0.65x, against an expected 2-3x speed-up. The likely cause
+   is that 4-beam search runs in Optimum's Python generation loop, so per-step
+   overhead dominates. ONNX is still the right choice - the runtime size saving
+   is real and large - but it is a size decision, not a speed one.
+
+### The open problem: CPU speed
+
+**7.6 s/line on PyTorch and 10.2 s/line on ONNX means a 25-line page takes
+3-4 minutes.** That is the main product risk left in v1.0, and it is not
+addressed by anything above. Options, none measured yet:
+
+- fewer beams (greedy or 2) - the cheapest large win, at a cost in accuracy
+  that would have to be measured on validation like any other decoder change;
+- batching the lines of a page instead of decoding one at a time;
+- an optional CUDA path for machines that have a GPU, with CPU as the default;
+- `onnxruntime` graph optimisation and thread tuning, which was left at
+  defaults here.
+
+Decide this before the packaging step, because it changes what the progress
+indicator in section 3 has to cover.
+
+### A caveat on the benchmark itself
+
+The 50 lines are the **first** 50 rows of `data/processed/validation.csv`, not
+a random sample, and they are easy: 1.00% CER against 3.22% on full
+validation. The absolute rates are therefore not representative. The
+*comparison* is valid, because all three engines read exactly the same lines -
+and the fp32 result (identical on every line) does not depend on difficulty.
+Before release, re-run the chosen configuration on full validation.
+
 ## Mobile is phase 2, and the UI framework is not what blocks it
 
 Section 2 mentions "on mobile/web the device camera". **That is phase 2, not

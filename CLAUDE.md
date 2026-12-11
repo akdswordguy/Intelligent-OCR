@@ -137,6 +137,19 @@ reported result depends on.
   (6.6% of its lines) and capitals (4.6%). Photo augmentation is not implicated:
   at p=0.5 a clean-trained v3 still reads augmented crops at 3.82% CER
   (`outputs/evaluation/photo_aug_sensitivity_20261127.json`).
+- **v1.0 app: PySide6 + ONNX Runtime fp32** (decided 2026-12-11,
+  `docs/FINAL_APP_SPEC.md`). PySide6 because it is LGPL and MIT can ship it,
+  where PyQt6 is GPL. `.build-venv` is the packaging env: PySide6, onnxruntime,
+  pillow, pymupdf, numpy, and **no torch**; `.venv` keeps PyTorch for training.
+  ONNX fp32 reproduces the checkpoint **exactly** - identical output on 50/50
+  validation lines - so release numbers carry over. **int8 is rejected:** 6.93%
+  CER against 1.00%, 28 of 50 lines changed. Two expectations failed: fp32 ONNX
+  is the same size as the checkpoint (1,475 vs 1,472 MB - the saving is the
+  runtime, not the weights), and ONNX is **slower** on CPU (0.74x), not faster.
+  **Open problem: 7.6-10.2 s/line on CPU means a 25-line page takes 3-4
+  minutes.** `outputs/evaluation/onnx_benchmark_20261211/summary.json`;
+  benchmark lines are the first 50 of validation and are easy (1.00% CER
+  against 3.22% full), so only the comparison is meaningful.
 - **Post-correction buys little once the recogniser is good** - a cross-phase
   finding, recorded in `docs/IMPROVEMENT_PLAN.md`. LM rescoring gained 1.05 WER
   points on IAM with v2, 0.06 on school val with v4, and B2 gained 0.08 on
