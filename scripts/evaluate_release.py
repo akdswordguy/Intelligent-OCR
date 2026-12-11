@@ -5,7 +5,8 @@ what they wrote into one comparison table:
 
 1. **IAM full validation** (2,078 lines) - `scripts/evaluate_ocr_checkpoints.py`.
 2. **school_notebooks val** (451 lines) - the same evaluator with `--dataset-csv`.
-   Its test split stays sealed.
+   Its test split (505 lines) is sealed and is read only in a `--final-test-run`,
+   alongside IAM's.
 3. **The user's real pages** - `scripts/evaluate_realworld.py`, end to end
    (detection + recognition), one page per ground-truth transcript.
 
@@ -39,6 +40,8 @@ GROUND_TRUTH_DIR = PROJECT_ROOT / "data" / "user_samples" / "ground_truth"
 # Where a page's image may live, relative to data/user_samples.
 PAGE_IMAGE_PATTERNS = ("realtest_20261122/{name}.jpg", "heldout/{name}.png", "{name}.png", "{name}.jpg")
 SCHOOL_VAL_CSV = PROJECT_ROOT / "data" / "derived" / "school_notebooks_en" / "lines" / "val.csv"
+# Read only in a --final-test-run, like the IAM test split (CLAUDE.md hard rule 1).
+SCHOOL_TEST_CSV = PROJECT_ROOT / "data" / "derived" / "school_notebooks_en" / "lines" / "test.csv"
 PREPROCESSING = "autocontrast_grayscale"
 
 
@@ -55,8 +58,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                              "right and the gap to end-to-end is what line detection costs "
                              "(scripts/make_gold_line_crops.py writes them).")
     parser.add_argument("--final-test-run", type=str, default=None, metavar="REASON",
-                        help="Also read the sealed IAM test split, once, recording who asked and why. Validation is "
-                             "what every decision is made on (CLAUDE.md hard rule 1); this only reports.")
+                        help="Also read the sealed test splits - IAM's and school_notebooks' - once, recording who "
+                             "asked and why. Validation is what every decision is made on (CLAUDE.md hard rule 1); "
+                             "this only reports.")
     return parser.parse_args(argv)
 
 
@@ -158,6 +162,17 @@ def main(argv: list[str] | None = None) -> None:
             run(command, f"{name}: school_notebooks val")
             results[name]["school_notebooks_val"] = line_metrics(school_dir / "summary.json", args.decoder)
 
+            if args.final_test_run:
+                school_test_dir = target / "school_notebooks_test"
+                command = [python, "scripts/evaluate_ocr_checkpoints.py",
+                           "--final-test-run", args.final_test_run,
+                           "--candidate-checkpoint", str(checkpoint), "--checkpoints", "candidate",
+                           "--preprocessors", PREPROCESSING, "--decoders", args.decoder,
+                           "--dataset-csv", str(SCHOOL_TEST_CSV), "--dataset-name", "school_notebooks/test",
+                           "--output-dir", str(school_test_dir)]
+                run(command, f"{name}: school_notebooks TEST (sealed split)")
+                results[name]["school_notebooks_test"] = line_metrics(school_test_dir / "summary.json", args.decoder)
+
         if pages:
             pages_dir = target / "real_pages"
             command = [python, "scripts/evaluate_realworld.py",
@@ -181,12 +196,13 @@ def main(argv: list[str] | None = None) -> None:
     header = (f"{'checkpoint':<12}{'IAM val CER':>13}{'WER':>8}{'school CER':>12}{'WER':>8}"
               f"{'pages e2e CER':>15}{'WER':>8}{'gold crop CER':>15}{'WER':>8}")
     if args.final_test_run:
-        header += f"{'IAM TEST CER':>14}{'WER':>8}"
+        header += f"{'IAM TEST CER':>14}{'WER':>8}{'school TEST CER':>17}{'WER':>8}"
     print(header)
     for name in checkpoints:
         iam = results[name].get("iam_validation", {})
         test = results[name].get("iam_test", {})
         school = results[name].get("school_notebooks_val", {})
+        school_test = results[name].get("school_notebooks_test", {})
         real = results[name].get("real_pages", {})
 
         def show(value: object, width: int = 8) -> str:
@@ -197,7 +213,8 @@ def main(argv: list[str] | None = None) -> None:
                f"{show(real.get('e2e_cer'), 15)}{show(real.get('e2e_wer'))}"
                f"{show(real.get('recog_gt_cer'), 15)}{show(real.get('recog_gt_wer'))}")
         if args.final_test_run:
-            row += f"{show(test.get('cer'), 14)}{show(test.get('wer'))}"
+            row += (f"{show(test.get('cer'), 14)}{show(test.get('wer'))}"
+                    f"{show(school_test.get('cer'), 17)}{show(school_test.get('wer'))}")
         print(row)
     print(f"\nWritten to {output_dir}")
 

@@ -313,20 +313,41 @@ def _complete_configuration(
     return summary
 
 
+def is_sealed_dataset_csv(path: Path) -> bool:
+    """Whether a --dataset-csv names a frozen benchmark's test split.
+
+    Every split CSV in this project is named after its split, so a stem of
+    ``test`` is the test split - IAM's or a derived benchmark's such as
+    school_notebooks (CLAUDE.md hard rule 1 seals both). Deliberately
+    conservative: it would rather ask for --final-test-run than let a test
+    split be read by accident.
+    """
+    return path.stem.lower() == "test"
+
+
 def _check_sealed_split(args: argparse.Namespace) -> None:
-    """The IAM test split is read once, on request, with nothing left to decide."""
-    if args.split != "test":
+    """A sealed test split is read once, on request, with nothing left to decide.
+
+    Two ways in: ``--split test`` (IAM) and ``--dataset-csv .../test.csv`` (a
+    derived benchmark). Both need --final-test-run; the second was unguarded
+    until 2026-12-11.
+    """
+    if args.split == "test" and args.dataset_csv is not None:
+        raise SystemExit("--split test and --dataset-csv name two different splits; pass only one.")
+
+    sealed_csv = args.dataset_csv is not None and is_sealed_dataset_csv(args.dataset_csv)
+    if args.split != "test" and not sealed_csv:
         return
+
+    what = "the sealed IAM test split" if args.split == "test" else f"a sealed test split ({args.dataset_csv})"
     if not (args.final_test_run or "").strip():
         raise SystemExit(
-            "--split test reads the sealed IAM test split. It is read once, at the end, only when the "
+            f"this run reads {what}. It is read once, at the end, only when the "
             "user asks for it, with the configuration already chosen on validation. Pass "
             "--final-test-run \"<who asked and why>\" to record that."
         )
     if args.limit is not None:
-        raise SystemExit("--limit on the test split would spend the one reading on a partial result.")
-    if args.dataset_csv is not None:
-        raise SystemExit("--split test and --dataset-csv name two different splits; pass only one.")
+        raise SystemExit("--limit on a test split would spend the one reading on a partial result.")
 
 
 def main(argv: list[str] | None = None) -> None:
