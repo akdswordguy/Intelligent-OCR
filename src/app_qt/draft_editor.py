@@ -48,6 +48,7 @@ from src.application.review import (
     PENDING,
     ReviewWord,
     describe,
+    explain,
     issue_summary,
     line_segments,
     next_issue,
@@ -80,8 +81,14 @@ class DraftEditor(QTextEdit):
     lineReleased = Signal(int)  # a line left the structured model after free typing
     viewChanged = Signal(str)
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, *, dev: bool = False) -> None:
         super().__init__(parent)
+        # Developer surface is opt-in (FINAL_APP_SPEC section 1): with dev off,
+        # no confidence figure, decoder name or threshold ever reaches the UI.
+        self.dev = dev
+        # Set by the main window: where "Never flag this word" remembers a word.
+        # Without one the dismissal lasts for this page only.
+        self.dictionary_sink: object | None = None
         self._lines: list[tuple[str, bool]] = []
         self._words: list[ReviewWord] = []
         self._spans: list[tuple[int, int, ReviewWord]] = []  # (start, end, word), in document order
@@ -323,60 +330,96 @@ class DraftEditor(QTextEdit):
     # ------------------------------------------------------------------- menu
 
     def build_menu(self, word: ReviewWord) -> QMenu:
-        """The actions offered for one word, in the order the spec lists them."""
+        """The actions offered for one word.
+
+        Three decisions, worded for what they do to the page rather than for
+        which pass raised them:
+
+        * **Use this correction** - take what is offered.
+        * **Keep it as written** - the page is right; stop asking.
+        * **Never flag this word** - the page is right and this word is always
+          right, so remember it.
+
+        At most one pass can propose on a word (``build_line_words`` makes B2,
+        spelling and grammar mutually exclusive), so one pair of labels covers
+        all three and the user never has to learn which machine spoke.
+        """
         menu = QMenu(self)
-        header = menu.addAction(describe(word))
+        header = menu.addAction(describe(word, dev=self.dev))
         header.setEnabled(False)
+        reason = explain(word)
+        if reason:
+            note = menu.addAction(reason)
+            note.setEnabled(False)
         menu.addSeparator()
 
-        for reading in word.choices:
-            if reading == word.final:
-                continue
-            action = QAction(f'Use "{reading}"', menu)
-            action.triggered.connect(lambda _=False, r=reading: self._decide(word, "choose", r))
-            menu.addAction(action)
-
-        if word.status == PENDING:
-            if word.suggestion is not None:
-                accept = QAction(f'Accept "{word.suggestion.proposed}"', menu)
-                accept.triggered.connect(lambda: self._decide(word, "accept"))
-                menu.addAction(accept)
-                reject = QAction("Reject the suggestion", menu)
-                reject.triggered.connect(lambda: self._decide(word, "reject"))
-                menu.addAction(reject)
-            keep = QAction("Keep this reading", menu)
+        proposal = word.suggestion or word.spelling or word.grammar
+        if proposal is not None:
+            accept, reject = self._decisions_for(word)
+            use = QAction("Use this correction", menu)
+            use.triggered.connect(lambda: self._decide(word, accept))
+            use.setEnabled(self._proposal_status(word) != ACCEPTED)
+            menu.addAction(use)
+            keep = QAction("Keep it as written", menu)
+            keep.triggered.connect(lambda: self._decide(word, reject))
+            menu.addAction(keep)
+        elif word.status == PENDING:
+            keep = QAction("Keep it as written", menu)
             keep.triggered.connect(lambda: self._decide(word, "keep_original"))
             menu.addAction(keep)
 
-        if word.spelling is not None and word.spelling_status in (PENDING, ACCEPTED):
+        # The raw reading is never offered here: "Keep it as written" already is
+        # that choice, and listing it twice under two different names is the
+        # confusion this menu was reworded to remove.
+        covered = {word.final, word.raw}
+        if proposal is not None:
+            covered.add(proposal.proposed)
+        alternatives = [reading for reading in word.choices if reading not in covered]
+        if alternatives:
             menu.addSeparator()
-            spelling = QAction(f'Spell it "{word.spelling.proposed}" in the clean copy', menu)
-            spelling.triggered.connect(lambda: self._decide(word, "accept_spelling"))
-            spelling.setEnabled(word.spelling_status != ACCEPTED)
-            menu.addAction(spelling)
-            keep_spelling = QAction("Keep the spelling as written", menu)
-            keep_spelling.triggered.connect(lambda: self._decide(word, "reject_spelling"))
-            menu.addAction(keep_spelling)
+            for reading in alternatives:
+                action = QAction(f'Use "{reading}"', menu)
+                action.triggered.connect(lambda _=False, r=reading: self._decide(word, "choose", r))
+                menu.addAction(action)
 
-        if word.grammar is not None and word.grammar_status in (PENDING, ACCEPTED):
+        if not menu.actions()[-1].isSeparator():
             menu.addSeparator()
-            grammar = QAction(f'Use "{word.grammar.proposed}" in the clean copy', menu)
-            grammar.triggered.connect(lambda: self._decide(word, "accept_grammar"))
-            grammar.setEnabled(word.grammar_status != ACCEPTED)
-            menu.addAction(grammar)
-            keep_grammar = QAction("Keep this word", menu)
-            keep_grammar.triggered.connect(lambda: self._decide(word, "reject_grammar"))
-            menu.addAction(keep_grammar)
-
-        menu.addSeparator()
         edit = QAction("Type a different reading...", menu)
         edit.triggered.connect(lambda: self._prompt_edit(word))
         menu.addAction(edit)
         if word.is_issue:
-            ignore = QAction("Dismiss this flag", menu)
-            ignore.triggered.connect(lambda: self._decide(word, "ignore"))
-            menu.addAction(ignore)
+            never = QAction("Never flag this word", menu)
+            never.triggered.connect(lambda: self._never_flag(word))
+            menu.addAction(never)
         return menu
+
+    @staticmethod
+    def _decisions_for(word: ReviewWord) -> tuple[str, str]:
+        """The (accept, reject) method names for whichever pass proposed."""
+        if word.suggestion is not None:
+            return "accept", "reject"
+        if word.spelling is not None:
+            return "accept_spelling", "reject_spelling"
+        return "accept_grammar", "reject_grammar"
+
+    @staticmethod
+    def _proposal_status(word: ReviewWord) -> str:
+        if word.suggestion is not None:
+            return word.status
+        if word.spelling is not None:
+            return word.spelling_status
+        return word.grammar_status
+
+    def _never_flag(self, word: ReviewWord) -> None:
+        """Dismiss the flag and, if the app gave us somewhere, remember the word.
+
+        Without a sink this is a dismissal for this page only, which is why the
+        main window supplies one - otherwise the label would promise more than
+        it does.
+        """
+        if self.dictionary_sink is not None:
+            self.dictionary_sink(word.reading(EXACT))
+        self._decide(word, "ignore")
 
     def _prompt_edit(self, word: ReviewWord) -> None:
         text, ok = QInputDialog.getText(self, "Correct this word", "Reading:", text=word.final)

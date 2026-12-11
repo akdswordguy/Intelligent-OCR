@@ -45,7 +45,7 @@ from src.application.review import CLEAN, EXACT, ReviewWord, Suggestion  # noqa:
 # (CLAUDE.md hard rule 8), so they are ordinary sentences written for this file.
 DEMO_LINES: list[tuple[str, bool]] = [
     ("The weather turned cold on Tuesday morning, so", False),
-    ("we moved the whole rehearsal indoors and their", False),
+    ("we moved the whole rehearsai indoors and their", False),
     ("was barely enough room for the piano.", False),
     ("Afterwards everyone agreed it had gone recieved well,", True),
     ("even the parts nobody had practised.", False),
@@ -64,7 +64,7 @@ def demo_words() -> list[ReviewWord]:
         _word(0, 4, "Tuesday", DEMO_LINES[0][0], confidence=0.21, doubtful=True,
               alternatives=("Thursday", "Tuesdays")),
         # Yellow with an underline: unsure, with a B2 replacement pre-filled.
-        _word(1, 4, "rehearsal", DEMO_LINES[1][0], confidence=0.24,
+        _word(1, 4, "rehearsai", DEMO_LINES[1][0], confidence=0.24,
               suggestion=Suggestion("rehearsal", "closest dictionary word", "language_model")),
         # Blue: probably the wrong word of a confusable pair.
         _word(1, 7, "their", DEMO_LINES[1][0], confidence=0.95,

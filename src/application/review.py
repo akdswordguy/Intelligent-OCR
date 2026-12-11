@@ -401,21 +401,60 @@ def issue_summary(words: Iterable[ReviewWord]) -> str:
     return summary
 
 
-def describe(word: ReviewWord) -> str:
-    """Short explanation shown in the menu header and the status bar."""
-    parts = []
-    if word.spelling is not None:
-        verdict = {PENDING: "suggested", ACCEPTED: "accepted", REJECTED: "rejected"}.get(word.spelling_status, word.spelling_status)
-        parts.append(f"spelling: '{word.exact}' -> '{word.spelling.proposed}' ({verdict}; clean copy only)")
-    if word.suggestion is not None:
-        parts.append(f"was '{word.raw}', changed because {word.suggestion.reason}")
-    if word.confidence is not None:
-        parts.append(f"OCR confidence {word.confidence:.0%}")
-    if word.doubtful:
-        parts.append("low confidence")
+# Plain words for a confidence score, because a percentage is a developer's
+# unit: the reader cannot act on "24%", only on "this one is hard to read".
+# The boundaries are the shipped B1 thresholds rounded outward, so the wording
+# agrees with the highlighting rather than cutting across it.
+CONFIDENCE_WORDS: tuple[tuple[float, str], ...] = (
+    (0.30, "hard to read"),
+    (0.60, "not very clear"),
+    (2.00, "clear"),
+)
+
+
+def confidence_phrase(confidence: float | None) -> str:
+    """How sure the recogniser was, in words a reader can act on."""
+    if confidence is None:
+        return ""
+    return next(phrase for limit, phrase in CONFIDENCE_WORDS if confidence < limit)
+
+
+def describe(word: ReviewWord, *, dev: bool = False) -> str:
+    """The menu header: what the page says, and what is being offered instead.
+
+    Both words are named, in that order, because the header sits next to the
+    highlighted word and an unlabelled pair reads backwards - "was 'X',
+    changed because ..." left the reader unsure which of the two they were
+    looking at. ``dev`` adds the raw confidence figure; without it the score
+    is only ever given in words (``confidence_phrase``).
+    """
+    proposal = word.suggestion or word.spelling or word.grammar
+    # What the recogniser read, not what the draft currently shows: a pending
+    # B2 suggestion pre-fills the word with its own proposal, so reading(EXACT)
+    # would name the proposal twice and the two halves would collapse.
+    shown = word.raw
+    if proposal is not None and proposal.proposed != shown:
+        headline = f'Read as "{shown}" - suggesting "{proposal.proposed}"'
+    else:
+        headline = f'Read as "{shown}"'
+
+    notes: list[str] = []
+    phrase = confidence_phrase(word.confidence)
+    if phrase and (word.doubtful or word.status == PENDING):
+        notes.append(phrase)
+    if word.spelling is not None or word.grammar is not None:
+        notes.append("clean copy only")
     if word.status not in (PENDING, NO_ISSUE):
-        parts.append(word.status)
-    return "; ".join(parts) or "no issue"
+        notes.append(word.status)
+    if dev and word.confidence is not None:
+        notes.append(f"confidence {word.confidence:.0%}")
+    return f"{headline} ({', '.join(notes)})" if notes else headline
+
+
+def explain(word: ReviewWord) -> str:
+    """Why a proposal was made, in the pass's own words. Empty when there is none."""
+    proposal = word.suggestion or word.spelling or word.grammar
+    return proposal.reason if proposal is not None else ""
 
 
 def rendered_text(lines: Sequence[tuple[str, bool]], words: Sequence[ReviewWord], view: str = EXACT) -> str:

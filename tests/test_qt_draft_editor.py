@@ -178,13 +178,85 @@ class DraftEditorTests(unittest.TestCase):
         visited = {self.editor.step_issue(1).raw for _ in range(3)}
         self.assertNotIn("two", visited)
 
-    def test_the_menu_offers_the_grammar_proposal(self) -> None:
-        labels = [action.text() for action in self.editor.build_menu(self.words[0]).actions()]
-        self.assertTrue(any("there" in label for label in labels), labels)
+    def _labels(self, word) -> list[str]:
+        return [a.text() for a in self.editor.build_menu(word).actions() if not a.isSeparator()]
 
-    def test_the_menu_offers_a_dismissal_for_a_flagged_word(self) -> None:
-        labels = [action.text() for action in self.editor.build_menu(self.words[2]).actions()]
-        self.assertIn("Dismiss this flag", labels)
+    def test_one_pair_of_labels_covers_every_pass(self) -> None:
+        """The user should never have to learn which machine raised a flag."""
+        for word in (self.words[0], self.words[3]):  # grammar, then spelling
+            labels = self._labels(word)
+            self.assertIn("Use this correction", labels, word.raw)
+            self.assertIn("Keep it as written", labels, word.raw)
+
+    def test_the_three_old_near_duplicates_are_gone(self) -> None:
+        retired = ("Reject the suggestion", "Keep this reading", "Dismiss this flag")
+        for word in self.words:
+            labels = self._labels(word)
+            for label in retired:
+                self.assertNotIn(label, labels, f"{label!r} still offered on {word.raw!r}")
+
+    def test_a_flagged_word_can_be_remembered(self) -> None:
+        self.assertIn("Never flag this word", self._labels(self.words[2]))
+
+    def test_never_flag_reaches_the_dictionary_and_settles_the_word(self) -> None:
+        remembered: list[str] = []
+        self.editor.dictionary_sink = remembered.append
+        self.editor._never_flag(self.words[2])
+        self.assertEqual(remembered, ["two"])
+        self.assertFalse(self.words[2].is_issue)
+
+    def test_never_flag_works_without_a_dictionary(self) -> None:
+        self.editor.dictionary_sink = None
+        self.editor._never_flag(self.words[2])  # must not raise
+        self.assertFalse(self.words[2].is_issue)
+
+    def test_the_header_names_both_words_in_reading_order(self) -> None:
+        header = self.editor.build_menu(self.words[0]).actions()[0].text()
+        self.assertIn('Read as "their"', header)
+        self.assertIn('suggesting "there"', header)
+        self.assertLess(header.index("their"), header.index("there"), header)
+
+    def test_the_explanation_is_kept_as_its_own_line(self) -> None:
+        labels = self._labels(self.words[0])
+        self.assertIn("confused pair", labels)
+
+    def test_no_confidence_figure_without_dev(self) -> None:
+        for word in self.words:
+            for label in self._labels(word):
+                self.assertNotIn("%", label, f"{label!r} leaks a number")
+                self.assertNotIn("confidence", label.lower(), f"{label!r} leaks jargon")
+
+    def test_dev_mode_shows_the_figure(self) -> None:
+        from src.app_qt.draft_editor import DraftEditor
+
+        editor = DraftEditor(dev=True)
+        editor.set_page([(self.text, False)], self.words)
+        header = editor.build_menu(self.words[2]).actions()[0].text()
+        self.assertIn("confidence 90%", header)
+        editor.deleteLater()
+
+    def test_the_raw_reading_is_not_also_offered_as_an_alternative(self) -> None:
+        """It would be "Keep it as written" under a second name."""
+        word = ReviewWord(line=0, index=0, raw="rehearsai", confidence=0.24, char_span=(0, 9),
+                          suggestion=Suggestion("rehearsal", "closest word", "language_model"))
+        from src.app_qt.draft_editor import DraftEditor
+
+        editor = DraftEditor()
+        editor.set_page([("rehearsai", False)], [word])
+        self.assertNotIn('Use "rehearsai"', [a.text() for a in editor.build_menu(word).actions()])
+        editor.deleteLater()
+
+    def test_a_settled_word_has_no_empty_separators(self) -> None:
+        from src.app_qt.draft_editor import DraftEditor
+
+        plain = ReviewWord(line=0, index=0, raw="piano", confidence=0.99, char_span=(0, 5))
+        editor = DraftEditor()
+        editor.set_page([("piano", False)], [plain])
+        actions = editor.build_menu(plain).actions()
+        for first, second in zip(actions, actions[1:]):
+            self.assertFalse(first.isSeparator() and second.isSeparator(), "two separators in a row")
+        self.assertFalse(actions[-1].isSeparator(), "menu ends on a separator")
+        editor.deleteLater()
 
     # --------------------------------------------------------- free typing
 
