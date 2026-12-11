@@ -630,3 +630,109 @@ def export_document(document: OCRDocument, output_parent: str | Path) -> Path:
         )
         Path(staging_name).rename(final_dir)
     return final_dir
+
+
+# --------------------------------------------------------------------------
+# Editing a page after it has been read (FINAL_APP_SPEC / the two-pane review)
+#
+# A box is where a line's text came from, so changing one invalidates exactly
+# that line and nothing else. These three functions are the only sanctioned way
+# to do it, because ``review_words`` carry their line index and every insert or
+# delete shifts the indices after it - getting that wrong silently attaches one
+# line's decisions to another line's text.
+# --------------------------------------------------------------------------
+
+
+def _reading_order_position(page: DocumentPage, bbox: tuple[int, int, int, int]) -> int:
+    """Where a new box belongs among the existing ones, top to bottom.
+
+    Ties on the vertical midpoint are broken by the left edge, so two boxes on
+    the same line of a page read left to right.
+    """
+    left, top, _right, bottom = bbox
+    middle = (top + bottom) / 2
+    for position, region in enumerate(page.regions):
+        other_left, other_top, _, other_bottom = region.bbox
+        other_middle = (other_top + other_bottom) / 2
+        if (middle, left) < (other_middle, other_left):
+            return position
+    return len(page.regions)
+
+
+def _shift_line_indices(page: DocumentPage, pivot: int, delta: int) -> None:
+    """Move every review word at or after ``pivot`` by ``delta`` lines."""
+    for word in page.review_words:
+        if word.line >= pivot:
+            word.line += delta
+
+
+def insert_region(page: DocumentPage, bbox: tuple[int, int, int, int]) -> int:
+    """Add an empty line region in reading order and return its index.
+
+    The line starts with no text and no review words: it is pending until it is
+    read, which is what keeps an empty row from looking like a failed read.
+    """
+    bbox = trim_region_box(page, bbox)
+    position = _reading_order_position(page, bbox)
+    _shift_line_indices(page, position, 1)
+    page.regions.insert(position, LineRegion(bbox=bbox))
+    return position
+
+
+def delete_region(page: DocumentPage, index: int) -> None:
+    """Remove a line region, its text and its review words."""
+    if not 0 <= index < len(page.regions):
+        raise IndexError(f"No line region at {index}.")
+    page.regions.pop(index)
+    page.review_words = [word for word in page.review_words if word.line != index]
+    _shift_line_indices(page, index + 1, -1)
+
+
+def reread_region(
+    page: DocumentPage,
+    index: int,
+    inference: ImageRecognizer,
+    user_dictionary: Iterable[str] = (),
+    autocorrector: Any | None = None,
+    spellchecker: Any | None = None,
+    grammarchecker: Any | None = None,
+) -> str:
+    """Read one line again after its box moved, leaving every other line alone.
+
+    This is the fix for a box that was cropped too tightly: widening it and
+    reading that line costs one line of work, where ``recognize_page`` would
+    refuse (the page is already recognized) and re-reading the whole page would
+    throw away the reader's own edits everywhere else.
+
+    The three correction passes see only this line, so they lose the
+    neighbouring-line context they get on a full page. That is a real and
+    accepted loss: a page is read once with context, and a re-read is a repair.
+    """
+    if not 0 <= index < len(page.regions):
+        raise IndexError(f"No line region at {index}.")
+    region = page.regions[index]
+    crop = preprocess_page(_crop_region(page, region))
+
+    if getattr(inference, "supports_confidence", False):
+        line = list(inference.predict_with_confidence([crop]))[0]
+        text = line.text
+    else:
+        line = None
+        text = inference.predict_image(crop)
+
+    region.raw_text = text
+    region.confidence = line
+    region.retries = []
+
+    suggestions = autocorrector.suggest_line(line) if (autocorrector is not None and line is not None) else None
+    spellings = (spellchecker.suggest_page([line]) or {}).get(0) if spellchecker is not None else None
+    grammars = (grammarchecker.suggest_page([line]) or {}).get(0) if grammarchecker is not None else None
+
+    page.review_words = [word for word in page.review_words if word.line != index]
+    fresh = build_line_words(index, line, list(user_dictionary), suggestions, spellings, grammars)
+    page.review_words.extend(fresh)
+    page.review_words.sort(key=lambda word: (word.line, word.char_span[0]))
+
+    page.corrected_text = page.raw_text
+    page.clean_text = rendered_text(page.editor_lines, page.review_words, CLEAN)
+    return text

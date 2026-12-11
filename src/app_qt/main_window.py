@@ -1,17 +1,21 @@
-"""The application window: pick a page, read it, edit the draft, export.
+"""The application window: pick a page, check the lines, read it, edit the draft.
 
-Three screens in a QStackedWidget, because the spec asks for one button and a
-draft, not a toolbar of stages (FINAL_APP_SPEC sections 1-3):
+Four screens in a QStackedWidget:
 
-* **Start** - take a picture or choose a file, then one "Read page" button.
-* **Reading** - the honest progress screen. A page is minutes of work on CPU,
-  so it names the stage and counts lines read out of lines found, and offers a
-  Stop that actually stops.
-* **Draft** - the editable draft, the legend, the exact/clean toggle, and the
-  two export buttons.
+* **Start** - take a picture or choose a file, then one button.
+* **Reading** - the honest progress screen, naming the stage and counting lines.
+* **Lines** - the detected boxes, before any OCR. A diary page with a printed
+  calendar header gets boxes round the printed parts too, and deleting a box
+  here costs nothing where deleting its text afterwards costs a re-read. This
+  screen exists because that is cheaper, not because the detector is bad.
+* **Draft** - the page on the left with its boxes, the editable draft on the
+  right, pointing at each other. This is the linked image
+  INTELLIGENT_REVIEW_SPEC asks for, and the boxes stay editable here: a box
+  cropped too tight gives "comparesetace oligonthr" where a wider one gives
+  "compare face algoxithm", and that must cost one line of work, not a page.
 
-The developer surface (checkpoint path, decoder, confidence figures, the review
-JSON) appears only with ``--dev``.
+The developer surface - checkpoint, decoder, confidence figures, review JSON -
+appears only with ``--dev``.
 """
 
 from __future__ import annotations
@@ -29,17 +33,50 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
+    QSplitter,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from src.app_qt.draft_editor import DraftEditor
-from src.app_qt.palette import BY_NAME, HAIRLINE, LEGEND, MUTED, stylesheet
-from src.application.review import CLEAN, EXACT, add_to_user_dictionary, load_user_dictionary
+from src.app_qt.page_view import PageView
+from src.app_qt.palette import BY_NAME, HAIRLINE, LEGEND, stylesheet
+from src.application.review import (
+    CLEAN,
+    EDITED,
+    REPLACED,
+    add_to_user_dictionary,
+    load_user_dictionary,
+)
 
 READABLE = "Pictures and PDFs (*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.pdf)"
-START, READING, DRAFT = 0, 1, 2
+START, READING, BOXES, DRAFT = 0, 1, 2, 3
+
+# A determinate bar is styled; the busy (indeterminate) one is left native,
+# because styling ::chunk breaks the busy animation into disconnected blocks.
+BAR_QSS = (
+    f"QProgressBar {{ border: none; border-radius: 4px; background: {HAIRLINE}; }}"
+    "QProgressBar::chunk { border-radius: 4px; background: #2f5fd0; }"
+)
+
+
+def heading(text: str, role: str = "") -> QLabel:
+    """A label that gets the full width of its layout and centres its own text.
+
+    Centring the *widget* instead gives it only its sizeHint, which with word
+    wrap on is often narrower than the text - that is what was clipping the
+    headings mid-word and letting the subtitle ride up into them.
+    """
+    label = QLabel(text)
+    if role:
+        label.setProperty("role", role)
+    label.setWordWrap(True)
+    label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+    label.setMinimumWidth(1)  # let it shrink and wrap rather than clip
+    return label
 
 
 def _label(text: str, role: str = "") -> QLabel:
@@ -51,21 +88,27 @@ def _label(text: str, role: str = "") -> QLabel:
 
 
 def legend_bar() -> QWidget:
-    """What the three colours mean. Shown with the draft, not before it."""
     bar = QWidget()
     layout = QHBoxLayout(bar)
     layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(14)
+    layout.setSpacing(12)
     for name in LEGEND:
         highlight = BY_NAME[name]
         chip = QLabel(f" {highlight.label} ")
         chip.setStyleSheet(
             f"background: {highlight.background}; color: {highlight.foreground};"
-            " border-radius: 4px; padding: 3px 8px;"
+            " border-radius: 4px; padding: 2px 7px;"
         )
         layout.addWidget(chip)
     layout.addStretch(1)
     return bar
+
+
+def _rule() -> QFrame:
+    rule = QFrame()
+    rule.setFrameShape(QFrame.Shape.HLine)
+    rule.setStyleSheet(f"color: {HAIRLINE};")
+    return rule
 
 
 class MainWindow(QMainWindow):
@@ -75,23 +118,28 @@ class MainWindow(QMainWindow):
         self.dictionary_path = dictionary_path or (Path.home() / ".intelligent-ocr" / "dictionary.txt")
         self.source: Path | None = None
         self.reader = None
-        self._pages: list[object] = []
+        self.page = None  # the live DocumentPage, shared with the worker
+        self.position = 0
+        self._box_indices: list[int] = []  # page view index -> region index
+        self._syncing = False
+        self._busy = False
 
         self.setWindowTitle("Intelligent OCR" + (" [dev]" if dev else ""))
-        self.resize(1000, 720)
+        self.resize(1240, 820)
 
         self.screens = QStackedWidget()
         self.screens.addWidget(self._start_screen())
         self.screens.addWidget(self._reading_screen())
+        self.screens.addWidget(self._boxes_screen())
         self.screens.addWidget(self._draft_screen())
         self.setCentralWidget(self.screens)
         self._build_menu()
         self.screens.setCurrentIndex(START)
 
-    # ----------------------------------------------------------- the screens
+    # ------------------------------------------------------------ 0: the start
 
     def _start_screen(self) -> QWidget:
-        self.chosen = _label("", "hint")
+        self.chosen = heading("", "hint")
         self.read_button = QPushButton("Read page")
         self.read_button.setProperty("role", "primary")
         self.read_button.setEnabled(False)
@@ -114,17 +162,16 @@ class MainWindow(QMainWindow):
         actions.addStretch(1)
 
         layout = QVBoxLayout()
+        layout.setContentsMargins(80, 40, 80, 40)
         layout.addStretch(2)
-        layout.addWidget(_label("Read a page of handwriting", "title"), 0, Qt.AlignmentFlag.AlignHCenter)
-        layout.addWidget(
-            _label("Take a picture of the page, or open one you already have.", "hint"),
-            0, Qt.AlignmentFlag.AlignHCenter,
-        )
-        layout.addSpacing(22)
+        layout.addWidget(heading("Read a page of handwriting", "title"))
+        layout.addSpacing(8)
+        layout.addWidget(heading("Take a picture of the page, or open one you already have.", "hint"))
+        layout.addSpacing(26)
         layout.addLayout(pickers)
-        layout.addSpacing(10)
-        layout.addWidget(self.chosen, 0, Qt.AlignmentFlag.AlignHCenter)
-        layout.addSpacing(18)
+        layout.addSpacing(12)
+        layout.addWidget(self.chosen)
+        layout.addSpacing(22)
         layout.addLayout(actions)
         layout.addStretch(3)
 
@@ -132,16 +179,14 @@ class MainWindow(QMainWindow):
         screen.setLayout(layout)
         return screen
 
+    # ---------------------------------------------------------- 1: the reading
+
     def _reading_screen(self) -> QWidget:
-        self.stage_label = _label("", "title")
-        self.detail_label = _label("", "hint")
+        self.stage_label = heading("", "title")
+        self.detail_label = heading("", "hint")
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
-        self.bar.setFixedHeight(8)
-        self.bar.setStyleSheet(
-            f"QProgressBar {{ border: none; border-radius: 4px; background: {HAIRLINE}; }}"
-            "QProgressBar::chunk { border-radius: 4px; background: #2f5fd0; }"
-        )
+        self.bar.setFixedHeight(10)
         self.stop_button = QPushButton("Stop")
         self.stop_button.clicked.connect(self.stop_reading)
 
@@ -150,25 +195,85 @@ class MainWindow(QMainWindow):
         row.addWidget(self.stop_button)
 
         layout = QVBoxLayout()
+        layout.setContentsMargins(110, 40, 110, 26)
         layout.addStretch(2)
-        layout.addWidget(self.stage_label, 0, Qt.AlignmentFlag.AlignHCenter)
-        layout.addSpacing(6)
-        layout.addWidget(self.detail_label, 0, Qt.AlignmentFlag.AlignHCenter)
-        layout.addSpacing(18)
+        layout.addWidget(self.stage_label)
+        layout.addSpacing(10)
+        layout.addWidget(self.detail_label)
+        layout.addSpacing(24)
         layout.addWidget(self.bar)
         layout.addStretch(3)
         layout.addLayout(row)
-        layout.setContentsMargins(120, 40, 120, 28)
 
         screen = QWidget()
         screen.setLayout(layout)
         return screen
 
+    def _set_busy_bar(self, busy: bool) -> None:
+        """A native busy bar, or a styled determinate one. Never a styled busy one."""
+        if busy:
+            self.bar.setStyleSheet("")
+            self.bar.setRange(0, 0)
+        else:
+            self.bar.setStyleSheet(BAR_QSS)
+
+    # ------------------------------------------------------------ 2: the lines
+
+    def _boxes_screen(self) -> QWidget:
+        self.box_view = PageView()
+        self.box_view.boxAdded.connect(self._add_box_before_reading)
+
+        self.box_status = _label("", "hint")
+        delete = QPushButton("Delete this line")
+        delete.clicked.connect(self._delete_box_before_reading)
+        add = QPushButton("Add a box")
+        add.clicked.connect(lambda: self.box_view.start_drawing())
+        reset = QPushButton("Start over")
+        reset.clicked.connect(self._reset_boxes)
+        go = QPushButton("Read these lines")
+        go.setProperty("role", "primary")
+        go.clicked.connect(self._read_kept_boxes)
+
+        top = QHBoxLayout()
+        top.addWidget(_label("Check the lines", "title"), 1)
+
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.box_status, 1)
+        bottom.addWidget(reset)
+        bottom.addWidget(add)
+        bottom.addWidget(delete)
+        bottom.addWidget(go)
+
+        layout = QVBoxLayout()
+        layout.setContentsMargins(22, 18, 22, 18)
+        layout.setSpacing(10)
+        layout.addLayout(top)
+        layout.addWidget(_label(
+            "Each box is one line that will be read. Delete the ones that are not your "
+            "handwriting - printed headings, dates, page numbers - and they cost nothing. "
+            "Ctrl+scroll to zoom.", "hint"))
+        layout.addWidget(_rule())
+        layout.addWidget(self.box_view, 1)
+        layout.addLayout(bottom)
+
+        screen = QWidget()
+        screen.setLayout(layout)
+        return screen
+
+    # ------------------------------------------------------------ 3: the draft
+
     def _draft_screen(self) -> QWidget:
+        self.page_view = PageView()
+        self.page_view.boxClicked.connect(self._on_box_clicked)
+        self.page_view.boxGeometryChanged.connect(self._on_box_moved)
+        self.page_view.boxAdded.connect(self._on_box_added)
+        self.page_view.boxDoubleClicked.connect(lambda index: self.reread_line(index))
+
         self.editor = DraftEditor(dev=self.dev)
         self.editor.dictionary_sink = self._remember_word
         self.editor.decisionMade.connect(lambda _: self._refresh_status())
         self.editor.currentChanged.connect(lambda _: self._refresh_status())
+        self.editor.lineChanged.connect(self._on_editor_line)
         self.editor.lineReleased.connect(self._on_release)
 
         self.status = _label("", "hint")
@@ -176,6 +281,13 @@ class MainWindow(QMainWindow):
         self.view_button.clicked.connect(self._toggle_view)
         self.next_button = QPushButton("Next issue (F8)")
         self.next_button.clicked.connect(lambda: self.editor.step_issue(1))
+
+        self.reread_button = QPushButton("Re-read this line")
+        self.reread_button.clicked.connect(lambda: self.reread_line(None))
+        add_box = QPushButton("Add a line")
+        add_box.clicked.connect(lambda: self.page_view.start_drawing())
+        drop_box = QPushButton("Delete this line")
+        drop_box.clicked.connect(self._delete_current_line)
 
         pdf = QPushButton("Save as PDF")
         pdf.setProperty("role", "primary")
@@ -185,15 +297,45 @@ class MainWindow(QMainWindow):
         again = QPushButton("Read another page")
         again.clicked.connect(self._restart)
 
-        top = QHBoxLayout()
-        top.addWidget(_label("Your draft", "title"))
-        top.addStretch(1)
-        top.addWidget(self.view_button)
-        top.addWidget(self.next_button)
+        # left: the page and the box tools
+        box_tools = QHBoxLayout()
+        box_tools.addWidget(_label("The page", "title"), 1)
+        box_tools.addWidget(add_box)
+        box_tools.addWidget(drop_box)
+        box_tools.addWidget(self.reread_button)
 
-        rule = QFrame()
-        rule.setFrameShape(QFrame.Shape.HLine)
-        rule.setStyleSheet(f"color: {HAIRLINE};")
+        left = QVBoxLayout()
+        left.setContentsMargins(0, 0, 0, 0)
+        left.setSpacing(8)
+        left.addLayout(box_tools)
+        left.addWidget(_label(
+            "Drag a box to move it, pull an edge to resize, then re-read that line. "
+            "Double-click a box to re-read it.", "hint"))
+        left.addWidget(self.page_view, 1)
+        left_pane = QWidget()
+        left_pane.setLayout(left)
+
+        # right: the draft
+        draft_tools = QHBoxLayout()
+        draft_tools.addWidget(_label("Your draft", "title"), 1)
+        draft_tools.addWidget(self.view_button)
+        draft_tools.addWidget(self.next_button)
+
+        right = QVBoxLayout()
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(8)
+        right.addLayout(draft_tools)
+        right.addWidget(legend_bar())
+        right.addWidget(self.editor, 1)
+        right_pane = QWidget()
+        right_pane.setLayout(right)
+
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.addWidget(left_pane)
+        self.splitter.addWidget(right_pane)
+        self.splitter.setStretchFactor(0, 4)
+        self.splitter.setStretchFactor(1, 5)
+        self.splitter.setChildrenCollapsible(False)
 
         bottom = QHBoxLayout()
         bottom.addWidget(self.status, 1)
@@ -202,12 +344,10 @@ class MainWindow(QMainWindow):
         bottom.addWidget(pdf)
 
         layout = QVBoxLayout()
-        layout.setContentsMargins(26, 22, 26, 20)
-        layout.setSpacing(11)
-        layout.addLayout(top)
-        layout.addWidget(legend_bar())
-        layout.addWidget(rule)
-        layout.addWidget(self.editor, 1)
+        layout.setContentsMargins(18, 14, 18, 14)
+        layout.setSpacing(10)
+        layout.addWidget(self.splitter, 1)
+        layout.addWidget(_rule())
         layout.addLayout(bottom)
 
         screen = QWidget()
@@ -229,11 +369,9 @@ class MainWindow(QMainWindow):
 
         if not self.dev:
             return
-        # Everything the spec says to keep off the main screen lives here.
         dev_menu = bar.addMenu("&Developer")
         for text, handler in (
             ("Show the checkpoint and decoder", self._show_build),
-            ("Fix the line boxes...", self._fix_layout),
             ("Export the review JSON", lambda: self.export("json")),
         ):
             action = QAction(text, self)
@@ -248,7 +386,6 @@ class MainWindow(QMainWindow):
             self.set_source(Path(path))
 
     def take_picture(self) -> None:
-        """Camera capture. Not built yet - the next slice."""
         QMessageBox.information(
             self, "Take a picture",
             "Camera capture is not wired up yet. Choose a picture or PDF for now.",
@@ -267,10 +404,10 @@ class MainWindow(QMainWindow):
             return
         from src.app_qt.worker import PageReader
 
-        self._pages = []
-        self.bar.setRange(0, 0)  # indeterminate until a line count is known
+        self.position = 0
+        self._set_busy_bar(True)
         self.stage_label.setText("Getting ready")
-        self.detail_label.setText("The first page takes longest - the recogniser loads once.")
+        self.detail_label.setText("The recogniser loads once, so the first page takes longest.")
         self.stop_button.setEnabled(True)
         self.screens.setCurrentIndex(READING)
 
@@ -280,11 +417,81 @@ class MainWindow(QMainWindow):
         worker = self.reader.worker
         worker.stage.connect(self.stage_label.setText)
         worker.lineProgress.connect(self._on_lines)
-        worker.pageProgress.connect(self._on_pages)
+        worker.ready.connect(self._on_ready)
+        worker.pagePrepared.connect(self._on_prepared)
         worker.pageReady.connect(self._on_page_ready)
+        worker.lineReread.connect(self._on_line_reread)
         worker.failed.connect(self._on_failed)
-        worker.finished.connect(self._on_finished)
+        worker.busy.connect(self._on_busy)
         self.reader.start()
+
+    def _on_ready(self) -> None:
+        self.reader.requestPrepare.emit(self.position)
+
+    def _on_prepared(self, prepared) -> None:
+        """Show the detected boxes before any reading happens."""
+        self.page = self.reader.worker.document.pages[prepared.position]
+        self.position = prepared.position
+        self._box_indices = list(range(len(prepared.boxes)))
+        self.box_view.set_page(prepared.image, prepared.boxes)
+        self._refresh_box_status()
+        self.screens.setCurrentIndex(BOXES)
+
+    def _refresh_box_status(self) -> None:
+        total = len(self._box_indices)
+        self.box_status.setText(
+            f"{total} line{'s' if total != 1 else ''} will be read"
+            + (" - select a box to delete it" if total else " - add a box to read anything")
+        )
+
+    def _delete_box_before_reading(self) -> None:
+        index = self.box_view.selected_index()
+        if index is None:
+            self.box_status.setText("Select a box on the page first, then delete it.")
+            return
+        boxes = [self.box_view.bbox_of(item.index) for item in self.box_view.boxes]
+        del boxes[index]
+        del self._box_indices[index]
+        self.box_view.set_boxes([bbox for bbox in boxes if bbox is not None])
+        self._refresh_box_status()
+
+    def _add_box_before_reading(self, rect) -> None:
+        boxes = [self.box_view.bbox_of(item.index) for item in self.box_view.boxes]
+        boxes.append((round(rect.left()), round(rect.top()), round(rect.right()), round(rect.bottom())))
+        boxes = [bbox for bbox in boxes if bbox is not None]
+        boxes.sort(key=lambda bbox: ((bbox[1] + bbox[3]) / 2, bbox[0]))
+        # A box added here is not yet a region, so the kept-index map is rebuilt
+        # from the page itself once reading starts.
+        self._pending_new_boxes = getattr(self, "_pending_new_boxes", [])
+        self._pending_new_boxes.append(boxes[-1])
+        self.box_view.set_boxes(boxes)
+        self._box_indices = list(range(len(boxes)))
+        self._refresh_box_status()
+
+    def _reset_boxes(self) -> None:
+        if self.page is None:
+            return
+        boxes = [region.bbox for region in self.page.regions]
+        self._box_indices = list(range(len(boxes)))
+        self._pending_new_boxes = []
+        self.box_view.set_boxes(boxes)
+        self._refresh_box_status()
+
+    def _read_kept_boxes(self) -> None:
+        if not self._box_indices:
+            QMessageBox.information(self, "Nothing to read", "Add at least one box first.")
+            return
+        # Push any geometry change made on this screen back onto the regions.
+        for view_index, region_index in enumerate(self._box_indices):
+            bbox = self.box_view.bbox_of(view_index)
+            if bbox is not None and region_index < len(self.page.regions):
+                self.page.regions[region_index].bbox = bbox
+        self._set_busy_bar(True)
+        self.stage_label.setText("Reading the page")
+        self.detail_label.setText("")
+        self.stop_button.setEnabled(True)
+        self.screens.setCurrentIndex(READING)
+        self.reader.requestRead.emit(self.position, list(self._box_indices))
 
     def stop_reading(self) -> None:
         if self.reader is not None:
@@ -293,33 +500,138 @@ class MainWindow(QMainWindow):
         self.stage_label.setText("Stopping after this line...")
 
     def _on_lines(self, done: int, total: int) -> None:
+        self._set_busy_bar(False)
         self.bar.setRange(0, max(total, 1))
         self.bar.setValue(done)
         self.detail_label.setText(f"Line {min(done + 1, total)} of {total}")
 
-    def _on_pages(self, done: int, total: int) -> None:
-        if total > 1:
-            self.setWindowTitle(f"Intelligent OCR - page {min(done + 1, total)} of {total}")
+    def _on_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self.reread_button.setEnabled(not busy)
 
     def _on_page_ready(self, result) -> None:
-        self._pages.append(result)
-        # Show the first page the moment it is done, rather than making the
-        # reader wait for a long PDF to finish.
-        if len(self._pages) == 1:
-            self.editor.set_page(result.lines, result.review_words)
-            self.screens.setCurrentIndex(DRAFT)
-            self._refresh_status()
+        self.page = result.page
+        self.position = result.position
+        self._show_draft()
+        self.screens.setCurrentIndex(DRAFT)
+
+    def _show_draft(self) -> None:
+        """Rebuild both panes from the live page. Decisions survive, being the same objects."""
+        self.editor.set_page(self.page.editor_lines, self.page.review_words)
+        self.page_view.set_page(self.page.image, [region.bbox for region in self.page.regions])
+        self.editor.set_pending_lines(self.page_view.pending_indices())
+        self._refresh_status()
 
     def _on_failed(self, message: str) -> None:
         QMessageBox.warning(self, "Could not read the page", message)
-        self.screens.setCurrentIndex(START)
+        self.screens.setCurrentIndex(DRAFT if self.page is not None and self.page.recognized else START)
 
-    def _on_finished(self) -> None:
-        if not self._pages:
-            self.screens.setCurrentIndex(START)
+    # ---------------------------------------------------- the two-pane linkage
+
+    def _on_box_clicked(self, index: int) -> None:
+        """Clicking a box moves the caret to that line."""
+        if self._syncing:
             return
-        self.screens.setCurrentIndex(DRAFT)
+        self._syncing = True
+        try:
+            self.editor.focus_line(index)
+        finally:
+            self._syncing = False
         self._refresh_status()
+
+    def _on_editor_line(self, line: int) -> None:
+        """Moving the caret highlights that line's box."""
+        if self._syncing:
+            return
+        self._syncing = True
+        try:
+            self.page_view.reveal(line)
+        finally:
+            self._syncing = False
+
+    # --------------------------------------------------------- box editing
+
+    def _current_line(self) -> int | None:
+        index = self.page_view.selected_index()
+        if index is not None:
+            return index
+        return self.editor.line_at(self.editor.textCursor().position())
+
+    def _line_was_edited(self, line: int) -> bool:
+        """True if the reader has typed in this line or settled one of its words."""
+        if line in self.editor.released_lines():
+            return True
+        return any(
+            word.line == line and (word.status in (EDITED, REPLACED) or word.history)
+            for word in self.page.review_words
+        )
+
+    def _on_box_moved(self, index: int) -> None:
+        """A box moved, so its text is stale until the line is read again."""
+        bbox = self.page_view.bbox_of(index)
+        if bbox is not None and index < len(self.page.regions):
+            self.page.regions[index].bbox = bbox
+        self.page_view.set_pending(index, True)
+        self.editor.set_pending_lines(self.page_view.pending_indices())
+        self.status.setText(f"Line {index + 1} has moved - re-read it to update the text.")
+
+    def reread_line(self, index: int | None = None) -> None:
+        if self._busy or self.reader is None:
+            return
+        line = index if index is not None else self._current_line()
+        if line is None:
+            self.status.setText("Select a line on the page first.")
+            return
+        if self._line_was_edited(line) and not self._confirm(
+            "Re-read this line?",
+            f"You have edited line {line + 1} by hand. Reading it again replaces "
+            "that text with a fresh reading. Your other lines are not touched.",
+        ):
+            return
+        bbox = self.page_view.bbox_of(line)
+        self.status.setText(f"Reading line {line + 1} again...")
+        self.reader.requestReread.emit(self.position, line, bbox)
+
+    def _on_line_reread(self, position: int, index: int, text: str) -> None:
+        self.page_view.set_pending(index, False)
+        self._show_draft()
+        self.page_view.reveal(index)
+        self.editor.focus_line(index)
+        self.status.setText(f'Line {index + 1} now reads "{text}"')
+
+    def _on_box_added(self, rect) -> None:
+        if self._busy or self.reader is None:
+            return
+        bbox = (round(rect.left()), round(rect.top()), round(rect.right()), round(rect.bottom()))
+        self.status.setText("Reading the new line...")
+        self.reader.requestAdd.emit(self.position, bbox)
+
+    def _delete_current_line(self) -> None:
+        if self._busy or self.page is None:
+            return
+        line = self._current_line()
+        if line is None:
+            self.status.setText("Select a line on the page first.")
+            return
+        if self._line_was_edited(line) and not self._confirm(
+            "Delete this line?",
+            f"Line {line + 1} has edits of yours. Deleting the box removes the line "
+            "and its text from the draft.",
+        ):
+            return
+        from src.application.mvp_pipeline import delete_region
+
+        delete_region(self.page, line)
+        self._show_draft()
+        self.status.setText(f"Line {line + 1} deleted.")
+
+    def _confirm(self, title: str, body: str) -> bool:
+        answer = QMessageBox.question(
+            self, title, body,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        return answer == QMessageBox.StandardButton.Yes
 
     # -------------------------------------------------------------- the draft
 
@@ -334,7 +646,9 @@ class MainWindow(QMainWindow):
 
     def _refresh_status(self) -> None:
         showing = "clean copy" if self.editor.view == CLEAN else "exact transcript"
-        self.status.setText(f"{self.editor.summary()} - showing the {showing}")
+        stale = len(self.editor.pending_lines())
+        extra = f" - {stale} line(s) waiting to be re-read" if stale else ""
+        self.status.setText(f"{self.editor.summary()} - showing the {showing}{extra}")
 
     def _dictionary_words(self) -> set[str]:
         try:
@@ -351,13 +665,16 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "Dictionary", str(error))
 
     def _restart(self) -> None:
+        if self.reader is not None:
+            self.reader.stop()
+            self.reader = None
+        self.page = None
         self.read_button.setEnabled(self.source is not None)
         self.screens.setCurrentIndex(START)
 
     # ------------------------------------------------------------- the export
 
     def export(self, kind: str) -> None:
-        """Not built yet - the next slice wires it to export_document()."""
         QMessageBox.information(
             self, "Export",
             f"{kind.upper()} export is the next slice. The draft is safe; nothing was written.",
@@ -367,17 +684,12 @@ class MainWindow(QMainWindow):
         from src.config import APP_CHECKPOINT, APP_DEFAULT_DECODER
 
         QMessageBox.information(
-            self, "Build",
-            f"Checkpoint:\n{APP_CHECKPOINT}\n\nDecoder: {APP_DEFAULT_DECODER}",
+            self, "Build", f"Checkpoint:\n{APP_CHECKPOINT}\n\nDecoder: {APP_DEFAULT_DECODER}",
         )
-
-    def _fix_layout(self) -> None:
-        QMessageBox.information(self, "Fix the line boxes", "Manual line editing is a later slice.")
 
     # -------------------------------------------------------------- shutdown
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt naming
-        """Never leave a running thread behind; Qt warns and can crash on exit."""
         if self.reader is not None:
             self.reader.stop()
         super().closeEvent(event)

@@ -125,18 +125,121 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(self.window.bar.value(), 3)
         self.assertIn("12", self.window.detail_label.text())
 
+    def _recognized_page(self, texts=("their are two", "second line", "third line")):
+        """A real DocumentPage, read by a fake recognizer - no model involved."""
+        from src.application.mvp_pipeline import DocumentPage, LineRegion, recognize_page
+
+        from tests.test_page_editing import Recognizer
+
+        page = DocumentPage(1, Image.new("RGB", (900, 140 * len(texts) + 80), "white"),
+                            (675.0, 100.0 * len(texts)))
+        page.regions = [LineRegion(bbox=(20, 20 + 130 * i, 820, 110 + 130 * i))
+                        for i in range(len(texts))]
+        recognize_page(page, Recognizer(list(texts)))
+        return page
+
+    def _show(self, page=None):
+        from src.app_qt.worker import PageResult
+
+        page = page or self._recognized_page()
+        self.window._on_page_ready(PageResult(position=0, page=page, lines=page.editor_lines,
+                                              review_words=page.review_words, raw_text=page.raw_text))
+        return page
+
     def test_a_finished_page_shows_the_draft(self) -> None:
         from src.app_qt.main_window import DRAFT
-        from src.app_qt.worker import PageResult
-        from src.application.review import ReviewWord
 
-        words = [ReviewWord(line=0, index=0, raw="hello", confidence=0.2,
-                            char_span=(0, 5), doubtful=True)]
-        self.window._on_page_ready(PageResult(index=0, lines=[("hello there", False)],
-                                              review_words=words, raw_text="hello there"))
+        page = self._show()
         self.assertEqual(self.window.screens.currentIndex(), DRAFT)
-        self.assertEqual(self.window.editor.get_text(), "hello there")
-        self.assertIn("doubtful", self.window.status.text())
+        self.assertEqual(self.window.editor.get_text(), page.raw_text)
+
+    def test_the_draft_screen_shows_the_page_beside_the_text(self) -> None:
+        """The linked image: both panes populated, neither collapsed."""
+        page = self._show()
+        self.assertEqual(len(self.window.page_view.boxes), len(page.regions))
+        self.assertIsNotNone(self.window.page_view.page_item)
+        self.assertEqual(self.window.splitter.count(), 2)
+        self.assertFalse(self.window.splitter.childrenCollapsible())
+
+    def test_clicking_a_box_moves_the_caret_to_that_line(self) -> None:
+        self._show()
+        self.window._on_box_clicked(2)
+        caret = self.window.editor.textCursor().position()
+        self.assertEqual(self.window.editor.line_at(caret), 2)
+
+    def test_moving_the_caret_selects_that_lines_box(self) -> None:
+        self._show()
+        self.window.editor.focus_line(1)
+        self.window._on_editor_line(1)
+        self.assertEqual(self.window.page_view.selected_index(), 1)
+
+    def test_the_two_panes_do_not_feed_each_other_in_a_loop(self) -> None:
+        self._show()
+        self.window._syncing = False
+        self.window._on_box_clicked(1)   # must not re-enter via lineChanged
+        self.assertFalse(self.window._syncing, "the sync guard must always be released")
+
+    def test_a_moved_box_marks_its_line_stale(self) -> None:
+        self._show()
+        self.window._on_box_moved(1)
+        self.assertIn(1, self.window.page_view.pending_indices())
+        self.assertIn(1, self.window.editor.pending_lines())
+        self.assertIn("re-read", self.window.status.text().lower())
+
+    def test_a_stale_line_keeps_its_text_but_is_drawn_as_stale(self) -> None:
+        """The old reading stays visible - it is all the reader has - but greyed."""
+        from PySide6.QtGui import QColor, QTextCursor
+
+        from src.app_qt.palette import STALE_INK
+
+        page = self._show()
+        before = self.window.editor.get_text()
+        self.window._on_box_moved(1)
+        self.assertEqual(self.window.editor.get_text(), before, "the old text must not vanish")
+
+        block = self.window.editor._block_of(1)
+        cursor = QTextCursor(self.window.editor.document().findBlockByNumber(block))
+        cursor.movePosition(QTextCursor.MoveOperation.Right)
+        fmt = cursor.charFormat()
+        self.assertEqual(fmt.foreground().color(), QColor(STALE_INK))
+        self.assertTrue(fmt.fontItalic(), "a stale line is italic as well as grey")
+
+    def test_a_stale_lines_words_stop_being_clickable(self) -> None:
+        """Its spans are gone, so a click cannot decide a word against stale text."""
+        self._show()
+        self.window._on_box_moved(1)
+        spans = [span for span in self.window.editor._spans if span[2].line == 1]
+        self.assertEqual(spans, [])
+
+    def test_an_edited_line_is_recognised_as_edited(self) -> None:
+        page = self._show()
+        self.assertFalse(self.window._line_was_edited(0))
+        [word for word in page.review_words if word.line == 0][0].edit("CHANGED")
+        self.assertTrue(self.window._line_was_edited(0))
+
+    def test_deleting_a_line_removes_it_from_both_panes(self) -> None:
+        page = self._show()
+        lines_before = len(page.regions)
+        self.window.page_view.select_index(1)
+        self.window._delete_current_line()
+        self.assertEqual(len(page.regions), lines_before - 1)
+        self.assertEqual(len(self.window.page_view.boxes), lines_before - 1)
+        self.assertNotIn("second", self.window.editor.get_text())
+
+    def test_a_reread_rebuilds_both_panes_and_keeps_other_lines(self) -> None:
+        page = self._show()
+        kept = [word for word in page.review_words if word.line == 2][0]
+        kept.edit("KEPT")
+        # simulate the worker having re-read line 0
+        from src.application.mvp_pipeline import reread_region
+
+        from tests.test_page_editing import Recognizer
+
+        reread_region(page, 0, Recognizer(["compare face algoxithm"]))
+        self.window._on_line_reread(0, 0, "compare face algoxithm")
+        self.assertIn("compare face algoxithm", self.window.editor.get_text())
+        self.assertIn("KEPT", self.window.editor.get_text())
+        self.assertNotIn(0, self.window.editor.pending_lines())
 
     def test_never_flag_writes_to_the_dictionary(self) -> None:
         from src.application.review import load_user_dictionary
@@ -148,6 +251,52 @@ class MainWindowTests(unittest.TestCase):
         self.assertEqual(self.window.view_button.text(), "Show clean copy")
         self.window._toggle_view()
         self.assertEqual(self.window.view_button.text(), "Show exact transcript")
+
+    def test_no_heading_is_clipped_or_overlapped_at_any_width(self) -> None:
+        """The start and progress headings were clipped mid-word and overlapped."""
+        from PySide6.QtWidgets import QLabel
+
+        from src.app_qt.main_window import READING, START
+
+        self.window.show()
+        self.window.stage_label.setText("Starting the recogniser")
+        self.window.detail_label.setText(
+            "The recogniser loads once, so the first page takes longest."
+        )
+        for width in (520, 700, 1240):
+            self.window.resize(width, 700)
+            for screen in (START, READING):
+                self.window.screens.setCurrentIndex(screen)
+                for _ in range(4):
+                    self.app.processEvents()
+                labels = [l for l in self.window.screens.widget(screen).findChildren(QLabel) if l.text()]
+                self.assertTrue(labels)
+                for label in labels:
+                    need = (label.heightForWidth(label.width()) if label.wordWrap()
+                            else label.sizeHint().height())
+                    self.assertGreaterEqual(
+                        label.height() + 1, need,
+                        f"{label.text()[:30]!r} is clipped at window width {width}",
+                    )
+                placed = [(l.mapTo(self.window, l.rect().topLeft()).y(), l.height(), l.text()[:24])
+                          for l in labels]
+                for i, (top, height, text) in enumerate(placed):
+                    for other_top, other_height, other_text in placed[i + 1:]:
+                        self.assertFalse(
+                            top < other_top + other_height and other_top < top + height,
+                            f"{text!r} overlaps {other_text!r} at window width {width}",
+                        )
+
+    def test_the_busy_bar_is_native_and_the_counting_bar_is_styled(self) -> None:
+        """Styling ::chunk breaks the busy animation into disconnected blocks."""
+        self.window._set_busy_bar(True)
+        self.assertEqual(self.window.bar.maximum(), 0, "a busy bar is indeterminate")
+        self.assertEqual(self.window.bar.styleSheet(), "", "a busy bar must not be styled")
+
+        self.window._on_lines(3, 25)
+        self.assertEqual((self.window.bar.minimum(), self.window.bar.maximum()), (0, 25))
+        self.assertEqual(self.window.bar.value(), 3)
+        self.assertNotEqual(self.window.bar.styleSheet(), "", "a counting bar is styled")
 
     def test_closing_without_a_reader_is_safe(self) -> None:
         self.window.close()  # must not raise
@@ -163,29 +312,27 @@ class WorkerTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_a_cancel_is_not_reported_as_a_failure(self) -> None:
+    def test_a_cancel_before_the_start_skips_the_model_load(self) -> None:
         from src.app_qt.worker import ReadPageWorker
 
         worker = ReadPageWorker(Path("nope.png"))
         built: list[bool] = []
-        worker._build = lambda: built.append(True) or (None, None)
+        worker._build = lambda: built.append(True)
         worker.cancel()
         failures: list[str] = []
         worker.failed.connect(failures.append)
-        worker.run()
-        self.assertEqual(failures, [], "a cancelled run must not raise a failure dialog")
+        worker.start_up()
         self.assertEqual(built, [], "a cancel before the start must skip the model load")
+        self.assertEqual(failures, [], "a cancelled run is not a failure")
 
-    def test_a_missing_file_is_reported_once(self) -> None:
+    def test_a_build_error_is_reported_once(self) -> None:
         from src.app_qt.worker import ReadPageWorker
 
-        worker = ReadPageWorker(Path("definitely-not-here.png"))
-        # _build loads the real model, so stop before it by cancelling after it
-        # would have run; instead drive the failure path directly.
+        worker = ReadPageWorker(Path("nope.png"))
+        worker._build = lambda: (_ for _ in ()).throw(FileNotFoundError("no checkpoint"))
         failures: list[str] = []
         worker.failed.connect(failures.append)
-        worker._build = lambda: (_ for _ in ()).throw(FileNotFoundError("no checkpoint"))
-        worker.run()
+        worker.start_up()
         self.assertEqual(len(failures), 1)
         self.assertIn("no checkpoint", failures[0])
 
@@ -197,6 +344,15 @@ class WorkerTests(unittest.TestCase):
         worker.cancel()
         with self.assertRaises(_Cancelled):
             worker._on_lines(2, 10)
+
+    def test_resume_clears_a_cancel(self) -> None:
+        from src.app_qt.worker import ReadPageWorker
+
+        worker = ReadPageWorker(Path("x.png"))
+        worker.cancel()
+        self.assertTrue(worker.cancelled)
+        worker.resume()
+        self.assertFalse(worker.cancelled)
 
 
 if __name__ == "__main__":

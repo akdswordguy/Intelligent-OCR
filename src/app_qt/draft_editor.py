@@ -35,6 +35,7 @@ from PySide6.QtWidgets import QInputDialog, QMenu, QTextEdit
 from src.app_qt.palette import (
     BY_NAME,
     CURRENT_OUTLINE,
+    STALE_INK,
     DRAFT_FONT_FAMILIES,
     DRAFT_FONT_POINT_SIZE,
     HAIRLINE,
@@ -79,6 +80,7 @@ class DraftEditor(QTextEdit):
     decisionMade = Signal(object)  # a ReviewWord was decided
     currentChanged = Signal(object)  # the focused word changed (may be None)
     lineReleased = Signal(int)  # a line left the structured model after free typing
+    lineChanged = Signal(int)  # the caret moved into a different page line
     viewChanged = Signal(str)
 
     def __init__(self, parent=None, *, dev: bool = False) -> None:
@@ -93,6 +95,10 @@ class DraftEditor(QTextEdit):
         self._words: list[ReviewWord] = []
         self._spans: list[tuple[int, int, ReviewWord]] = []  # (start, end, word), in document order
         self._released: set[int] = set()
+        # Lines whose box moved but which have not been read again. Their text
+        # is stale, so it is drawn as stale rather than left to look current.
+        self._pending: set[int] = set()
+        self._line = -1
         self._view = EXACT
         self._current: ReviewWord | None = None
         self._rendering = False
@@ -196,6 +202,12 @@ class DraftEditor(QTextEdit):
                 if not first:
                     cursor.insertText("\n", plain)
                 first = False
+                if index in self._pending:
+                    stale = _format(None)
+                    stale.setForeground(QColor(STALE_INK))
+                    stale.setFontItalic(True)
+                    cursor.insertText(raw or "(not read yet)", stale)
+                    continue
                 if index in self._released:
                     # A released line is inserted as its raw text with no spans:
                     # the model no longer claims to know where its words are.
@@ -292,6 +304,43 @@ class DraftEditor(QTextEdit):
             self.ensureCursorVisible()
             self._outline(word)
         self.currentChanged.emit(word)
+
+    def focus_line(self, line: int) -> None:
+        """Put the caret at the start of a page line, for the image-to-text link."""
+        for start, _end, word in self._spans:
+            if word.line == line:
+                cursor = QTextCursor(self.document())
+                cursor.setPosition(start)
+                self.setTextCursor(cursor)
+                self.ensureCursorVisible()
+                return
+        # A pending or released line has no spans, so fall back to its block.
+        block = self._block_of(line)
+        if block is not None:
+            cursor = QTextCursor(self.document().findBlockByNumber(block))
+            self.setTextCursor(cursor)
+            self.ensureCursorVisible()
+
+    def _block_of(self, line: int) -> int | None:
+        """Which document block a page line was rendered into."""
+        block = 0
+        for index, (_, paragraph_before) in enumerate(self._lines):
+            if paragraph_before and index:
+                block += 1
+            if index == line:
+                return block
+            block += 1
+        return None
+
+    def set_pending_lines(self, lines) -> None:
+        """Mark these lines as awaiting a re-read; their text is shown as stale."""
+        fresh = set(lines)
+        if fresh != self._pending:
+            self._pending = fresh
+            self._render()
+
+    def pending_lines(self) -> frozenset[int]:
+        return frozenset(self._pending)
 
     def step_issue(self, step: int = 1) -> ReviewWord | None:
         """Move to the next (or previous) unresolved issue, wrapping around."""
@@ -465,6 +514,11 @@ class DraftEditor(QTextEdit):
     def _on_cursor_moved(self) -> None:
         if self._rendering:
             return
+        position = self.textCursor().position()
+        line = self.line_at(position)
+        if line is not None and line != self._line:
+            self._line = line
+            self.lineChanged.emit(line)
         word = self.word_at(self.textCursor().position())
         if word is not self._current and word is not None:
             self._current = word

@@ -58,6 +58,10 @@ BY_NAME: dict[str, Highlight] = {item.name: item for item in HIGHLIGHTS}
 # any of the five backgrounds.
 CURRENT_OUTLINE = "#2f5fd0"
 
+# A line whose box moved but which has not been read again. Its text is the old
+# reading and must not be mistaken for the new one, so it is greyed and italic.
+STALE_INK = "#9a9aa6"
+
 # The three the legend shows. B2's underline and the settled grey are not in it:
 # one explains itself once clicked, and the other means "nothing to do".
 LEGEND = ("doubtful", "spelling", "grammar")

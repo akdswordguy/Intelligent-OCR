@@ -1,18 +1,25 @@
-"""Reading a page, off the UI thread.
+"""Reading and re-reading pages, off the UI thread.
 
 A page is 20-30 lines and a line is seconds, so recognition cannot run in the
 GUI thread - the window would stop painting for minutes and Windows would grey
-it out as unresponsive. ``ReadPageWorker`` is a plain ``QObject`` moved onto a
-``QThread`` by ``PageReader``; it owns the model and emits progress as it goes.
+it out as unresponsive.
 
-Progress is reported in the units the user is waiting in - lines read out of
-lines found - and never as a spinner, because the wait is long enough that a
-spinner reads as a hang. The stages before recognition (loading the model,
-straightening, finding the lines) are announced by name for the same reason.
+The thread is **long-lived**: it loads the model once and then serves three
+requests, because the reader comes back to it. ``prepare_page`` straightens a
+page and finds its line boxes but reads nothing, so the boxes can be reviewed
+before any time is spent on OCR. ``read_page`` reads the boxes that survived.
+``reread_line`` reads one line again after its box was moved.
 
-Cancellation is cooperative: ``cancel()`` sets a flag that is checked between
-chunks. There is no way to interrupt a single ``generate`` call, so a cancel
-takes effect within one chunk of lines, not instantly.
+**One model, shared by reference.** The ``DocumentPage`` lives here, and the
+window's editor holds the very same ``ReviewWord`` objects, so a decision the
+reader makes is immediately true of the page the exporter will read. The window
+mutates decisions; this thread mutates text and structure, and only while the
+window is showing that line as busy. There is no lock, and that is the
+arrangement that keeps one of them from drifting from the other.
+
+Cancellation is cooperative: ``cancel()`` sets a flag checked between chunks.
+A single ``generate`` call cannot be interrupted, so a cancel lands within one
+chunk of lines, not instantly.
 """
 
 from __future__ import annotations
@@ -21,29 +28,41 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QObject, QThread, Signal, Slot
+
+
+@dataclass
+class PreparedPage:
+    """A straightened page and the boxes the detector found, before any reading."""
+
+    position: int
+    total: int
+    image: Any = None  # PIL image, for the page view
+    boxes: list[tuple[int, int, int, int]] = field(default_factory=list)
 
 
 @dataclass
 class PageResult:
-    """One finished page, as the window needs it."""
+    """A finished page. ``page`` is the live DocumentPage, shared by reference."""
 
-    index: int
+    position: int
+    page: Any = None
     lines: list[tuple[str, bool]] = field(default_factory=list)
     review_words: list[Any] = field(default_factory=list)
     raw_text: str = ""
-    clean_text: str = ""
 
 
 class ReadPageWorker(QObject):
-    """Loads the model once, then reads a document page by page."""
+    """Loads the model once, then prepares, reads and re-reads on request."""
 
-    stage = Signal(str)  # a named step, for the progress screen
-    lineProgress = Signal(int, int)  # lines read, lines found on this page
-    pageProgress = Signal(int, int)  # pages done, pages in the document
+    stage = Signal(str)
+    lineProgress = Signal(int, int)
+    ready = Signal()  # the model is loaded and the document is open
+    pagePrepared = Signal(object)  # a PreparedPage
     pageReady = Signal(object)  # a PageResult
-    finished = Signal()
+    lineReread = Signal(int, int, str)  # position, line index, new text
     failed = Signal(str)
+    busy = Signal(bool)
 
     def __init__(self, source: Path, *, dev: bool = False, user_dictionary=()) -> None:
         super().__init__()
@@ -51,19 +70,41 @@ class ReadPageWorker(QObject):
         self.dev = dev
         self.user_dictionary = set(user_dictionary)
         self._cancelled = False
-        self._document = None
+        self.document = None
+        self.recognizer = None
+        self.passes = None
 
     def cancel(self) -> None:
-        """Ask the run to stop. Takes effect between chunks of lines."""
         self._cancelled = True
+
+    def resume(self) -> None:
+        """Clear a cancel, so the thread can be asked to do something else."""
+        self._cancelled = False
 
     @property
     def cancelled(self) -> bool:
         return self._cancelled
 
-    # The model and the three passes are built here, inside the thread, so the
-    # window never blocks on a torch import or a checkpoint load.
-    def _build(self):
+    # ------------------------------------------------------------------ setup
+
+    @Slot()
+    def start_up(self) -> None:
+        """Load the model and open the document. Emits ``ready`` when usable."""
+        try:
+            if self._cancelled:
+                return
+            self._build()
+            if self._cancelled:
+                return
+            from src.application.mvp_pipeline import load_document
+
+            self.stage.emit("Opening the file")
+            self.document = load_document(self.source)
+            self.ready.emit()
+        except Exception as error:
+            self.failed.emit(str(error))
+
+    def _build(self) -> None:
         from src.application.mvp_pipeline import PresetRecognizer
         from src.application.passes import CorrectionPasses, build_passes
         from src.config import APP_CHECKPOINT, APP_DEFAULT_DECODER, DECODERS
@@ -73,100 +114,135 @@ class ReadPageWorker(QObject):
         from src.inference.trocr_inference import TrOCRInference
 
         backend = TrOCRInference(str(APP_CHECKPOINT))
-        recognizer = PresetRecognizer(backend, DECODERS[APP_DEFAULT_DECODER])
+        self.recognizer = PresetRecognizer(backend, DECODERS[APP_DEFAULT_DECODER])
 
         self.stage.emit("Loading the dictionary")
         try:
-            passes = build_passes(user_dictionary=self.user_dictionary)
-        except Exception as error:  # the passes are optional; OCR still works
-            passes = CorrectionPasses(
+            self.passes = build_passes(user_dictionary=self.user_dictionary)
+        except Exception as error:
+            self.passes = CorrectionPasses(
                 note=f"Corrections are off ({error})" if self.dev else "Corrections are off."
             )
-        if passes.note:
-            self.stage.emit(passes.note)
-        return recognizer, passes
+        if self.passes.note:
+            self.stage.emit(self.passes.note)
 
-    def run(self) -> None:
+    @property
+    def page_count(self) -> int:
+        return len(self.document.pages) if self.document is not None else 0
+
+    # --------------------------------------------------------------- requests
+
+    @Slot(int)
+    def prepare_page(self, position: int) -> None:
+        """Straighten a page and find its lines. Reads nothing."""
         try:
-            self._run()
-        except _Cancelled:
-            pass  # the user asked to stop; not a failure
-        except Exception as error:  # a worker must never take the app down with it
+            from src.application.mvp_pipeline import (
+                apply_detected_lines,
+                detect_page_lines,
+                straighten_page,
+            )
+
+            self.busy.emit(True)
+            page = self.document.pages[position]
+            total = self.page_count
+            label = f"Page {position + 1} of {total}: " if total > 1 else ""
+            self.stage.emit(f"{label}straightening the page")
+            straighten_page(page)
+            self.stage.emit(f"{label}finding the lines")
+            apply_detected_lines(page, detect_page_lines(page))
+            self.pagePrepared.emit(PreparedPage(
+                position=position, total=total, image=page.image,
+                boxes=[region.bbox for region in page.regions],
+            ))
+        except Exception as error:
             self.failed.emit(str(error))
         finally:
-            self.finished.emit()
+            self.busy.emit(False)
 
-    def _run(self) -> None:
-        from src.application.mvp_pipeline import (
-            apply_detected_lines,
-            detect_page_lines,
-            load_document,
-            recognize_page,
-            straighten_page,
-        )
+    @Slot(int, list)
+    def read_page(self, position: int, keep: list) -> None:
+        """Read a prepared page, using only the boxes in ``keep`` (by index)."""
+        try:
+            from src.application.mvp_pipeline import recognize_page
 
-        # Checked before _build(), not after: loading the checkpoint is over a
-        # gigabyte and tens of seconds, so a Stop pressed on the first frame of
-        # the progress screen must not pay for it.
-        if self._cancelled:
-            return
-        recognizer, passes = self._build()
-        if self._cancelled:
-            return
-
-        self.stage.emit("Opening the file")
-        document = load_document(self.source)
-        self._document = document
-        pages = document.pages
-        self.pageProgress.emit(0, len(pages))
-
-        for position, page in enumerate(pages):
-            if self._cancelled:
+            self.busy.emit(True)
+            self.resume()
+            page = self.document.pages[position]
+            if keep:
+                page.regions = [page.regions[index] for index in sorted(keep)]
+            if not page.regions:
+                self.failed.emit("No lines left to read on this page.")
                 return
-            if len(pages) > 1:
-                self.stage.emit(f"Page {position + 1} of {len(pages)}: straightening")
-            else:
-                self.stage.emit("Straightening the page")
-            straighten_page(page)
-
-            self.stage.emit("Finding the lines")
-            detection = detect_page_lines(page)
-            apply_detected_lines(page, detection)
             found = len(page.regions)
-            if not found:
-                self.stage.emit("No handwriting found on this page")
-                self.pageProgress.emit(position + 1, len(pages))
-                continue
-
             self.stage.emit(f"Reading {found} line{'s' if found != 1 else ''}")
             raw = recognize_page(
                 page,
-                recognizer,
-                autocorrector=passes.autocorrector,
-                spellchecker=passes.spellchecker,
-                grammarchecker=passes.grammarchecker,
+                self.recognizer,
+                user_dictionary=self.user_dictionary,
+                autocorrector=self._pass("autocorrector"),
+                spellchecker=self._pass("spellchecker"),
+                grammarchecker=self._pass("grammarchecker"),
                 progress=self._on_lines,
             )
             self.pageReady.emit(PageResult(
-                index=position,
-                lines=page.editor_lines,
-                review_words=list(page.review_words),
-                raw_text=raw,
-                clean_text=page.clean_text,
+                position=position, page=page, lines=page.editor_lines,
+                review_words=page.review_words, raw_text=raw,
             ))
-            self.pageProgress.emit(position + 1, len(pages))
+        except _Cancelled:
+            pass
+        except Exception as error:
+            self.failed.emit(str(error))
+        finally:
+            self.busy.emit(False)
+
+    @Slot(int, int, object)
+    def reread_line(self, position: int, index: int, bbox: object) -> None:
+        """Move a line's box to ``bbox`` (if given) and read that line again."""
+        try:
+            from src.application.mvp_pipeline import reread_region, trim_region_box
+
+            self.busy.emit(True)
+            self.resume()
+            page = self.document.pages[position]
+            if bbox is not None:
+                page.regions[index].bbox = trim_region_box(page, tuple(bbox))
+            self.stage.emit(f"Reading line {index + 1} again")
+            text = reread_region(
+                page, index, self.recognizer,
+                user_dictionary=self.user_dictionary,
+                autocorrector=self._pass("autocorrector"),
+                spellchecker=self._pass("spellchecker"),
+                grammarchecker=self._pass("grammarchecker"),
+            )
+            self.lineReread.emit(position, index, text)
+        except Exception as error:
+            self.failed.emit(str(error))
+        finally:
+            self.busy.emit(False)
+
+    @Slot(int, object)
+    def add_line(self, position: int, bbox: object) -> None:
+        """Insert a box in reading order and read the line it covers."""
+        try:
+            from src.application.mvp_pipeline import insert_region
+
+            self.busy.emit(True)
+            self.resume()
+            page = self.document.pages[position]
+            index = insert_region(page, tuple(bbox))
+            self.reread_line(position, index, None)
+        except Exception as error:
+            self.failed.emit(str(error))
+        finally:
+            self.busy.emit(False)
+
+    def _pass(self, name: str):
+        return getattr(self.passes, name, None) if self.passes is not None else None
 
     def _on_lines(self, done: int, total: int) -> None:
         self.lineProgress.emit(done, total)
         if self._cancelled:
-            # Cooperative: recognize_page has no abort, so the flag is raised
-            # here and the loop in _run stops before the next page.
             raise _Cancelled()
-
-    @property
-    def document(self):
-        """The loaded document, for export. None until a run has opened one."""
-        return self._document
 
 
 class _Cancelled(Exception):
@@ -174,15 +250,28 @@ class _Cancelled(Exception):
 
 
 class PageReader(QObject):
-    """Owns the thread the worker runs on, and keeps it alive for export."""
+    """Owns the long-lived thread the worker runs on.
+
+    The requests are signals rather than direct calls, because a direct call
+    would run the work in the GUI thread; a signal connected across threads is
+    queued and runs where the worker lives.
+    """
+
+    requestPrepare = Signal(int)
+    requestRead = Signal(int, list)
+    requestReread = Signal(int, int, object)
+    requestAdd = Signal(int, object)
 
     def __init__(self, source: Path, *, dev: bool = False, user_dictionary=(), parent=None) -> None:
         super().__init__(parent)
         self.thread = QThread()
         self.worker = ReadPageWorker(source, dev=dev, user_dictionary=user_dictionary)
         self.worker.moveToThread(self.thread)
-        self.thread.started.connect(self.worker.run)
-        self.worker.finished.connect(self.thread.quit)
+        self.thread.started.connect(self.worker.start_up)
+        self.requestPrepare.connect(self.worker.prepare_page)
+        self.requestRead.connect(self.worker.read_page)
+        self.requestReread.connect(self.worker.reread_line)
+        self.requestAdd.connect(self.worker.add_line)
 
     def start(self) -> None:
         self.thread.start()
@@ -191,7 +280,9 @@ class PageReader(QObject):
         self.worker.cancel()
 
     def stop(self, timeout_ms: int = 30_000) -> None:
-        """Ask the thread to finish and wait for it, so Qt never warns on exit."""
+        """Finish the thread and wait, so Qt never warns about a running thread."""
         self.worker.cancel()
         self.thread.quit()
-        self.thread.wait(timeout_ms)
+        if not self.thread.wait(timeout_ms):  # pragma: no cover - only on a wedged generate
+            self.thread.terminate()
+            self.thread.wait(2_000)
