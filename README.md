@@ -410,8 +410,12 @@ limit, so the default splits it:
 
 | | App folder | Model | First run |
 | --- | --- | --- | --- |
-| **Split** (default) | ~700 MB | published separately as two zips | downloads 1,750 MB once |
-| **Single folder** (`--with-model`) | ~2.5 GB | inside the folder | nothing to download |
+| **Split** (default) | **712 MB**, 3,828 files | two zips, **1,515 MB** together | downloads them once |
+| **Single folder** (`--with-model`) | **~2.5 GB** | inside the folder | nothing to download |
+
+Measured, not estimated: a build takes about 4 minutes, and the archives are
+1,428 MB for the model (from 1,544 MB on disk) and 87 MB for the language model
+(from 205 MB).
 
 **Split.** `--assets` writes two zips and records their real sizes and SHA-256
 into `packaging/assets.json`. Upload both to a host that serves plain files over
@@ -440,6 +444,34 @@ app you test from source and the app you ship resolve their model the same way.
 
 The model and the LM are never put *inside* the bundle in either shape:
 PyInstaller would unpack 1.7 GB into a temporary folder on every launch.
+
+### Checking a build
+
+```powershell
+dist\app\IntelligentOCR\IntelligentOCR.exe --selftest --report check.json `
+  --image <a line crop> --expect "<what it says>"
+```
+
+A packaged windowed app has no console, so a broken build says nothing: it opens
+a window, or it does not. `--selftest` runs the whole stack with no window and
+no display - find the model, import torch, load the checkpoint, read a line,
+check Qt and the camera - writes a JSON report and puts the verdict in its exit
+code. Add `--fetch` and a missing model is downloaded instead of reported, which
+puts the first-run experience itself under test.
+
+Run it before publishing. The bundle has a different Python, different DLLs and
+a different working directory, and any of those could change a reading without
+changing anything visible. On this machine the packaged app reads IAM validation
+line `a01-007-00` as *"Since 1958, 13 Labour life Peers and"* - identical to the
+development checkout - and the measured first-line latency is **about 30 seconds
+from launch** (17.5 s to import torch, 7.8 s to load the checkpoint, 7.1 s to
+read), then about 7 s a line.
+
+It earned itself twice on its first use: the first build died with
+`ModuleNotFoundError: torch.distributed` from a wrong exclude, and the second
+died because the self-test imported `jiwer` through `src.metrics`, which the
+bundle rightly excludes. Neither would have shown as anything but a window that
+did not open.
 
 ### Why torch and not ONNX Runtime
 

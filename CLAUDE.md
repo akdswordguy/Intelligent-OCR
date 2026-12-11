@@ -167,15 +167,45 @@ reported result depends on.
   `src/app_qt/worker.py`. (2) `PROJECT_ROOT` in `src/config.py` is now
   frozen-aware: beside the executable when `sys.frozen`, overridable with
   `INTELLIGENT_OCR_ROOT`.
-- **Packaging is torch, not ONNX** (2026-12-11), revising `FINAL_APP_SPEC`.
-  `packaging/intelligent_ocr.spec` + `scripts/build_release.py --check`.
-  The ONNX decision predates its own measurement: fp32 is the same size as the
-  checkpoint and 0.74x the CPU speed, int8 is 6.93% CER against 1.00%, and
-  `optimum`'s ONNX path needs torch anyway, so torch-free means hand-writing
-  numpy preprocessing and a 4-beam decoder. CPU-only torch is 250 MB against
-  4,415 MB for the CUDA wheel. **Not yet built:** PyInstaller is not installed
-  and `.build-venv` has no torch. Release folder would be ~2.5 GB (code ~700 MB,
-  checkpoint 1,544 MB, LM 205 MB), model copied beside the exe, not bundled.
+- **The Windows build works and is verified** (2026-12-11).
+  `packaging/intelligent_ocr.spec` + `scripts/build_release.py`
+  (`--check` / `--assets` / `--with-model`). `.build-venv` now has
+  **CPU-only torch 2.11.0+cpu** (469 MB installed, against 4,415 MB for the CUDA
+  wheel), transformers 4.46.3 and pyinstaller 6.22.3. **App folder: 712 MB**,
+  3,828 files, ~4 minutes to build.
+  **Packaging is torch, not ONNX**, revising `FINAL_APP_SPEC`: the ONNX decision
+  predates its own measurement (fp32 same size as the checkpoint, 0.74x CPU
+  speed; int8 6.93% CER against 1.00%), and `optimum`'s ONNX path needs torch
+  anyway, so torch-free means hand-writing numpy preprocessing and a 4-beam
+  decoder.
+  **Split distribution** (`src/app_qt/model_store.py`): the model and LM are
+  published as two zips, **1,428 MB + 87 MB = 1,515 MB**, fetched on first run
+  into `%LOCALAPPDATA%/IntelligentOCR` and SHA-256 verified before install.
+  Hashes are in `packaging/assets.json`; `base_url` is **still empty** - set it
+  after upload and rebuild, or override with `INTELLIGENT_OCR_BASE_URL`.
+  `--with-model` still gives one ~2.5 GB folder; both shapes share one lookup
+  path (cache, then beside the exe, which is also how a checkout resolves).
+  Archives are in `dist/assets/`, app in `dist/app/IntelligentOCR/` (gitignored).
+- **`--selftest` is how you tell whether a build works** (`src/app_qt/selftest.py`).
+  A windowed exe has no console, so a broken build is silent. It runs the whole
+  stack with no window or display, writes a JSON report and returns the verdict
+  as an exit code; `--fetch` downloads a missing model so the first-run path is
+  itself under test. **Verified end to end**: the packaged app reads IAM
+  validation line `a01-007-00` identically to source, and a clean-cache run
+  fetched 1,515 MB, verified both checksums, installed 1,750 MB and read the
+  line. Measured first-line latency, packaged, CPU: **~30 s** (torch 17.5 s,
+  checkpoint 7.8 s, read 7.1 s), then ~7 s a line.
+  **Two bugs it caught, both otherwise silent:** the spec excluded
+  `torch.distributed`/`torch.testing`, which `import torch` pulls in itself, and
+  the self-test imported `jiwer` via `src.metrics`, which the bundle excludes.
+  The exclude check that had passed compared only top-level module names;
+  `tests/test_packaging.py` now parses the spec's list and compares full dotted
+  names, in `.build-venv` (not `.venv`, where `accelerate` is installed and
+  transformers imports it).
+- **Still to do for v1.0:** upload the archives (`scripts/publish_assets.py`,
+  card at `packaging/MODEL_CARD.md`) - **no HF credentials in this environment**,
+  needs `huggingface-cli login` or `HF_TOKEN`; then set `base_url`, rebuild,
+  write the cleanup plan (wait for approval), and tag v1.0.
 - **No printed-vs-handwritten classifier exists.** GNHK's `type: H`/`P` is
   dataset annotation used by `src/data/gnhk.py` to keep printed lines out of
   training, not a predictor. Filtering printed regions automatically would mean
