@@ -471,6 +471,7 @@ class MainWindow(QMainWindow):
         worker = self.reader.worker
         worker.stage.connect(self.stage_label.setText)
         worker.lineProgress.connect(self._on_lines)
+        worker.downloadProgress.connect(self._on_download)
         worker.ready.connect(self._on_ready)
         worker.pagePrepared.connect(self._on_prepared)
         worker.pageReady.connect(self._on_page_ready)
@@ -558,6 +559,16 @@ class MainWindow(QMainWindow):
         self.bar.setRange(0, max(total, 1))
         self.bar.setValue(done)
         self.detail_label.setText(f"Line {min(done + 1, total)} of {total}")
+
+    def _on_download(self, done: int, total: int) -> None:
+        """First-run progress, in megabytes - the one wait measured in hundreds of them."""
+        self._set_busy_bar(False)
+        self.bar.setRange(0, max(total, 1))
+        self.bar.setValue(done)
+        self.detail_label.setText(
+            f"{done / 1e6:,.0f} MB of {total / 1e6:,.0f} MB"
+            + (" - this happens once" if done < total else "")
+        )
 
     def _on_busy(self, busy: bool) -> None:
         """Lock the page while the worker is reading a line of it.

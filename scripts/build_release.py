@@ -101,7 +101,42 @@ def report() -> int:
     return 0 if ok else 1
 
 
-def build(out: Path, *, work: Path) -> int:
+def build_assets(out: Path) -> int:
+    """Zip the model and the language model, and write their hashes into the manifest.
+
+    This is the publishing half of the split distribution: the two archives go
+    to Hugging Face (or anywhere that serves plain files over HTTPS), and
+    ``packaging/assets.json`` records what the app should expect. The app
+    verifies the SHA-256 before it installs either, so these must be the exact
+    archives that get uploaded.
+    """
+    import json
+
+    from src.app_qt.model_store import MANIFEST, build_archive, load_manifest
+
+    out.mkdir(parents=True, exist_ok=True)
+    base_url, assets = load_manifest()
+    data = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    for index, (asset, (_, source)) in enumerate(zip(assets, payload())):
+        archive = out / asset.archive
+        if archive.exists():
+            print(f"{archive} already exists; delete it or choose another --out.")
+            return 1
+        print(f"zipping {human(folder_bytes(source))} from {source} ...")
+        built = build_archive(source, archive)
+        data["assets"][index]["sha256"] = built.sha256
+        data["assets"][index]["bytes"] = built.bytes
+        print(f"  {archive.name}: {human(built.bytes)}  sha256 {built.sha256}")
+    MANIFEST.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    print(f"\nWrote the hashes into {MANIFEST}.")
+    if not base_url:
+        print("base_url in that file is still empty: set it to where you upload these,")
+        print("e.g. https://huggingface.co/<user>/<repo>/resolve/main , and rebuild the app")
+        print("so the bundled manifest carries it.")
+    return 0
+
+
+def build(out: Path, *, work: Path, with_model: bool = False) -> int:
     if out.exists():
         print(f"{out} already exists; choose another --out rather than overwriting a release.")
         return 1
@@ -115,14 +150,19 @@ def build(out: Path, *, work: Path) -> int:
         return result.returncode
 
     app = out / "IntelligentOCR"
-    for name, source in payload():
-        target = app / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        print(f"copying {human(folder_bytes(source))} -> {target}")
-        shutil.copytree(source, target)
-
-    print(f"\nRelease folder: {app}  ({human(folder_bytes(app))})")
-    print("Run IntelligentOCR.exe from inside that folder; the model is found beside it.")
+    if with_model:
+        for name, source in payload():
+            target = app / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            print(f"copying {human(folder_bytes(source))} -> {target}")
+            shutil.copytree(source, target)
+        print(f"\nRelease folder: {app}  ({human(folder_bytes(app))})")
+        print("Run IntelligentOCR.exe from inside that folder; the model is found beside it.")
+    else:
+        print(f"\nApp folder: {app}  ({human(folder_bytes(app))})")
+        print("No model inside: it is fetched on first run into")
+        print(f"  {Path.home() / 'AppData' / 'Local' / 'IntelligentOCR'}")
+        print("Publish the archives with --assets and set base_url in packaging/assets.json.")
     return 0
 
 
@@ -134,8 +174,17 @@ def main(argv: list[str] | None = None) -> int:
                         help=f"Where to put the release folder (default {DEFAULT_OUT}).")
     parser.add_argument("--work", type=Path, default=PROJECT_ROOT / "build",
                         help="Scratch directory for PyInstaller.")
+    parser.add_argument("--assets", action="store_true",
+                        help="Zip the model and the LM for publishing, and record their hashes.")
+    parser.add_argument("--with-model", action="store_true",
+                        help="Copy the model into the release folder instead of fetching it "
+                             "on first run. Gives one ~2.5 GB folder.")
     args = parser.parse_args(argv)
-    return report() if args.check else build(args.out, work=args.work)
+    if args.check:
+        return report()
+    if args.assets:
+        return build_assets(args.out)
+    return build(args.out, work=args.work, with_model=args.with_model)
 
 
 if __name__ == "__main__":

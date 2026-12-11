@@ -71,6 +71,7 @@ class ReadPageWorker(QObject):
 
     stage = Signal(str)
     lineProgress = Signal(int, int)
+    downloadProgress = Signal(int, int)  # bytes done, bytes total, on a first run
     ready = Signal()  # the model is loaded and the document is open
     pagePrepared = Signal(object)  # a PreparedPage
     pageReady = Signal(object)  # a PageResult
@@ -107,6 +108,9 @@ class ReadPageWorker(QObject):
         try:
             if self._cancelled:
                 return
+            self._fetch_assets()
+            if self._cancelled:
+                return
             self._build()
             if self._cancelled:
                 return
@@ -118,21 +122,48 @@ class ReadPageWorker(QObject):
         except Exception as error:
             self.failed.emit(str(error))
 
+    def _fetch_assets(self) -> None:
+        """On a first run, download the model and the language model.
+
+        Before the checkpoint is loaded and before torch is even imported: a
+        1.5 GB download is the longest thing this app ever does, and the person
+        watching deserves to know that is what is happening rather than seeing
+        "Starting the recogniser" for twenty minutes.
+        """
+        from src.app_qt import model_store
+
+        base_url, assets = model_store.load_manifest()
+        if not model_store.missing(assets):
+            return
+        self.stage.emit("Getting the model, the first time only")
+        model_store.ensure(
+            assets, base_url,
+            announce=self.stage.emit,
+            progress=self.downloadProgress.emit,
+            cancelled=lambda: self._cancelled,
+        )
+
     def _build(self) -> None:
+        from src.app_qt import model_store
         from src.application.mvp_pipeline import PresetRecognizer
         from src.application.passes import CorrectionPasses, build_passes
-        from src.config import APP_CHECKPOINT, APP_DEFAULT_DECODER, DECODERS
+        from src.config import APP_DEFAULT_DECODER, DECODERS
+
+        _, assets = model_store.load_manifest()
+        checkpoint, language_model = (model_store.resolve(asset) for asset in assets)
 
         # The import itself is slow (torch), so the stage is announced first.
         self.stage.emit("Starting the recogniser")
         from src.inference.trocr_inference import TrOCRInference
 
-        backend = TrOCRInference(str(APP_CHECKPOINT))
+        backend = TrOCRInference(str(checkpoint))
         self.recognizer = PresetRecognizer(backend, DECODERS[APP_DEFAULT_DECODER])
 
         self.stage.emit("Loading the dictionary")
         try:
-            self.passes = build_passes(user_dictionary=self.user_dictionary)
+            self.passes = build_passes(
+                user_dictionary=self.user_dictionary, lm_path=language_model
+            )
         except Exception as error:
             self.passes = CorrectionPasses(
                 note=f"Corrections are off ({error})" if self.dev else "Corrections are off."

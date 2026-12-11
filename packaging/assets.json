@@ -1,0 +1,30 @@
+{
+  "_comment": [
+    "The two large files the app fetches on first run. Produced by",
+    "`scripts/build_release.py --assets`, which rewrites the sha256 and bytes of",
+    "each entry from the archives it just built - do not edit those by hand.",
+    "",
+    "base_url is where the archives are published. Set it to the Hugging Face",
+    "resolve URL of the model repository, e.g.",
+    "https://huggingface.co/<user>/intelligent-ocr-v5/resolve/main",
+    "An empty base_url means the app will not download: it then expects both",
+    "assets to be beside the executable or already in the cache, and says so."
+  ],
+  "base_url": "",
+  "assets": [
+    {
+      "name": "the handwriting model",
+      "install_as": "outputs/checkpoints/stage1_v5_20261210/best_model",
+      "archive": "stage1_v5_20261210_best_model.zip",
+      "sha256": "",
+      "bytes": 0
+    },
+    {
+      "name": "the language model",
+      "install_as": "outputs/lm/wikitext103_3gram_20261027",
+      "archive": "wikitext103_3gram_20261027.zip",
+      "sha256": "",
+      "bytes": 0
+    }
+  ]
+}
