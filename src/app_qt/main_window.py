@@ -41,10 +41,12 @@ from PySide6.QtWidgets import (
 )
 
 from src.app_qt.draft_editor import DraftEditor
+from src.app_qt.export import write_docx, write_pdf, write_searchable_pdf
 from src.app_qt.page_view import PageView
 from src.app_qt.palette import BY_NAME, HAIRLINE, LEGEND, stylesheet
 from src.application.review import (
     CLEAN,
+    EXACT,
     EDITED,
     REPLACED,
     add_to_user_dictionary,
@@ -362,6 +364,15 @@ class MainWindow(QMainWindow):
         open_action.triggered.connect(self.choose_file)
         file_menu.addAction(open_action)
         file_menu.addSeparator()
+        for text, kind in (
+            ("Save as &PDF...", "pdf"),
+            ("Save as &Word...", "docx"),
+            ("Save a searchable PDF over the page...", "searchable-pdf"),
+        ):
+            action = QAction(text, self)
+            action.triggered.connect(lambda _=False, kind=kind: self.export(kind))
+            file_menu.addAction(action)
+        file_menu.addSeparator()
         quit_action = QAction("&Quit", self)
         quit_action.setShortcut(QKeySequence.StandardKey.Quit)
         quit_action.triggered.connect(self.close)
@@ -674,11 +685,125 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------- the export
 
-    def export(self, kind: str) -> None:
-        QMessageBox.information(
-            self, "Export",
-            f"{kind.upper()} export is the next slice. The draft is safe; nothing was written.",
+    def _chosen_view(self) -> str | None:
+        """Which transcript to save. None means the reader cancelled.
+
+        The question is only worth asking when the two differ - with no accepted
+        correction on the page they are the same file, and a dialog that cannot
+        change the outcome is just another click.
+        """
+        if not self.editor.views_differ():
+            return self.editor.view
+        box = QMessageBox(self)
+        box.setWindowTitle("Which version?")
+        box.setText("This page has corrections you accepted.")
+        box.setInformativeText(
+            "The clean copy applies them. The exact transcript keeps the "
+            "writer's own spelling, exactly as it is on the page."
         )
+        clean = box.addButton("Clean copy", QMessageBox.ButtonRole.AcceptRole)
+        exact = box.addButton("Exact transcript", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(clean)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is clean:
+            return CLEAN
+        if clicked is exact:
+            return EXACT
+        return None
+
+    def _save_path(self, suffix: str, label: str, suggest: str) -> Path | None:
+        start = str((self.source.parent if self.source else Path.home()) / suggest)
+        path, _ = QFileDialog.getSaveFileName(self, "Save as", start, f"{label} (*{suffix})")
+        if not path:
+            return None
+        chosen = Path(path)
+        return chosen if chosen.suffix.lower() == suffix else chosen.with_suffix(suffix)
+
+    def export(self, kind: str) -> None:
+        """Save the draft. ``kind`` is pdf, docx, searchable-pdf or json."""
+        if self.page is None or not self.page.recognized:
+            QMessageBox.information(self, "Nothing to save", "Read a page first.")
+            return
+        stale = self.editor.pending_lines()
+        if stale and not self._confirm(
+            "Save with lines not re-read?",
+            f"{len(stale)} line(s) have a box you moved but have not read again, so "
+            "their text is the old reading. Save anyway?",
+        ):
+            return
+        if kind == "json":
+            self._export_review_json()
+            return
+
+        view = self._chosen_view() if kind != "searchable-pdf" else self.editor.view
+        if view is None:
+            return
+        text = self.editor.text_in(view)
+        tag = "" if view == EXACT else ".clean"
+        stem = self.source.stem if self.source else "page"
+        target: Path | None = None
+        try:
+            if kind == "pdf":
+                target = self._save_path(".pdf", "PDF", f"{stem}{tag}.pdf")
+                if target is None:
+                    return
+                write_pdf(target, [text], title=stem)
+            elif kind == "docx":
+                target = self._save_path(".docx", "Word document", f"{stem}{tag}.docx")
+                if target is None:
+                    return
+                write_docx(target, [text])
+            elif kind == "searchable-pdf":
+                target = self._save_path(".pdf", "Searchable PDF", f"{stem}.searchable.pdf")
+                if target is None:
+                    return
+                self._export_searchable(target)
+            else:
+                raise ValueError(f"Unknown export: {kind}")
+        except Exception as error:  # a save that fails must say so, not fail quietly
+            QMessageBox.warning(self, "Could not save", f"{target}\n\n{error}")
+            return
+        if target is None:
+            return
+        self.status.setText(f"Saved {target.name}")
+
+    def _export_searchable(self, target: Path) -> None:
+        """The page image with the approved text laid over it invisibly.
+
+        Reads the worker's document from this thread, which is safe only because
+        a save is impossible while a line is being read - see the sharing note
+        at the top of ``worker.py``.
+        """
+        document = self.reader.worker.document if self.reader is not None else None
+        if document is None:
+            raise RuntimeError("The page is no longer open.")
+        texts = self.editor.line_texts(self.editor.view)
+        per_page = [texts if page is self.page else None for page in document.pages]
+        write_searchable_pdf(target, document, line_texts=per_page)
+
+    def _export_review_json(self) -> None:
+        """The developer record: the whole bundle through the pipeline's exporter."""
+        from src.application.mvp_pipeline import export_document
+
+        folder = QFileDialog.getExistingDirectory(self, "Choose a folder for the review bundle")
+        if not folder:
+            return
+        document = self.reader.worker.document if self.reader is not None else None
+        if document is None:
+            QMessageBox.warning(self, "Could not save", "The page is no longer open.")
+            return
+        # The bundle reads page.corrected_text / clean_text, which the editor
+        # does not write back, so they are set from the draft first.
+        self.page.corrected_text = self.editor.text_in(EXACT)
+        self.page.clean_text = self.editor.text_in(CLEAN)
+        try:
+            written = export_document(document, folder)
+        except Exception as error:
+            QMessageBox.warning(self, "Could not save", str(error))
+            return
+        QMessageBox.information(self, "Saved", f"Review bundle written to\n{written}")
 
     def _show_build(self) -> None:
         from src.config import APP_CHECKPOINT, APP_DEFAULT_DECODER

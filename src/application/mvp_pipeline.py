@@ -11,7 +11,7 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from collections.abc import Iterable
-from typing import Callable, Any, Literal, Protocol
+from typing import Callable, Any, Literal, Protocol, Sequence
 import xml.etree.ElementTree as ET
 
 import pymupdf
@@ -491,11 +491,21 @@ def _write_docx(path: Path, pages: list[str]) -> None:
         archive.writestr("word/document.xml", ET.tostring(document, encoding="utf-8", xml_declaration=True))
 
 
-def _add_searchable_text(pdf_page: pymupdf.Page, page: DocumentPage) -> None:
+def _add_searchable_text(
+    pdf_page: pymupdf.Page, page: DocumentPage, texts: Sequence[str] | None = None
+) -> None:
+    """Lay one invisible string over each line box.
+
+    ``texts`` overrides the raw OCR line by line, so a searchable PDF can carry
+    the text the reader approved rather than the first reading. It must be in
+    region order; a short list falls back to the raw text for the rest.
+    """
     scale_x = pdf_page.rect.width / page.image.width
     scale_y = pdf_page.rect.height / page.image.height
-    for region in page.regions:
+    for index, region in enumerate(page.regions):
         text = region.raw_text
+        if texts is not None and index < len(texts):
+            text = texts[index]
         if not text:
             continue
         x0, y0, x1, y1 = region.bbox
@@ -514,7 +524,9 @@ def _add_searchable_text(pdf_page: pymupdf.Page, page: DocumentPage) -> None:
         )
 
 
-def _write_searchable_pdf(path: Path, document: OCRDocument) -> None:
+def _write_searchable_pdf(
+    path: Path, document: OCRDocument, line_texts: Sequence[Sequence[str]] | None = None
+) -> None:
     output_pdf = pymupdf.open()
     source_pdf: pymupdf.Document | None = None
     try:
@@ -530,7 +542,8 @@ def _write_searchable_pdf(path: Path, document: OCRDocument) -> None:
                 pdf_page.insert_image(pdf_page.rect, stream=image_buffer.getvalue())
 
         for index, page in enumerate(document.pages):
-            _add_searchable_text(output_pdf[index], page)
+            texts = line_texts[index] if line_texts is not None and index < len(line_texts) else None
+            _add_searchable_text(output_pdf[index], page, texts)
         output_pdf.set_metadata(
             {
                 "title": f"{document.source_path.stem} - searchable OCR",

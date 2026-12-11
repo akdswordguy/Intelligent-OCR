@@ -355,5 +355,159 @@ class WorkerTests(unittest.TestCase):
         self.assertFalse(worker.cancelled)
 
 
+class ExportTests(unittest.TestCase):
+    """The window's side of saving: what reaches the writers, and what it refuses.
+
+    The file dialogs are replaced, not driven - a modal dialog cannot be tested
+    headlessly, and what matters here is the text and the path handed onwards.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        import tempfile
+
+        from PySide6.QtWidgets import QMessageBox
+
+        from src.app_qt.main_window import MainWindow
+
+        self._dir = tempfile.TemporaryDirectory(prefix="ocr_window_export_")
+        self.folder = Path(self._dir.name)
+        # Every message box is recorded instead of shown. A modal dialog blocks
+        # for ever under the offscreen plugin, so this is not tidiness: without
+        # it the suite hangs, and the hang is the test discovering a dialog it
+        # did not expect.
+        self.said: list[tuple[str, str, str]] = []
+        self._boxes = {name: getattr(QMessageBox, name) for name in ("information", "warning")}
+        for name in self._boxes:
+            setattr(QMessageBox, name, staticmethod(self._record(name)))
+        self.window = MainWindow(dictionary_path=self.folder / "dictionary.txt")
+        self.window.source = Path("page.png")
+
+    def _record(self, kind: str):
+        def recorder(parent, title="", text="", *args, **kwargs):
+            self.said.append((kind, title, text))
+            from PySide6.QtWidgets import QMessageBox
+
+            return QMessageBox.StandardButton.Ok
+        return recorder
+
+    def tearDown(self) -> None:
+        from PySide6.QtWidgets import QMessageBox
+
+        for name, original in self._boxes.items():
+            setattr(QMessageBox, name, original)
+        self.window.close()
+        self.window.deleteLater()
+        self._dir.cleanup()
+
+    def _shown(self, texts=("their are two", "second line")):
+        helper = MainWindowTests()
+        helper.window = self.window
+        return helper._show(helper._recognized_page(texts))
+
+    def _collect(self, suffix=".pdf"):
+        """Point the save dialog at a temporary file without opening one."""
+        target = self.folder / f"out{suffix}"
+        self.window._save_path = lambda *args, **kwargs: target
+        return target
+
+    def test_nothing_is_written_before_a_page_is_read(self) -> None:
+        written: list[object] = []
+        self.window._save_path = lambda *a, **k: written.append(a) or (self.folder / "x.pdf")
+        self.window.export("pdf")
+        self.assertEqual(written, [], "the save dialog must not even open")
+        self.assertEqual([title for _, title, _ in self.said], ["Nothing to save"])
+
+    def test_saving_a_pdf_writes_the_draft(self) -> None:
+        self._shown()
+        target = self._collect(".pdf")
+        self.window.export("pdf")
+        self.assertTrue(target.exists())
+        self.assertIn("Saved", self.window.status.text())
+
+    def test_saving_word_writes_the_draft_text(self) -> None:
+        from tests.test_qt_export import docx_lines
+
+        self._shown(("first line", "second line"))
+        target = self._collect(".docx")
+        self.window.export("docx")
+        self.assertEqual(docx_lines(target)[:2], ["first line", "second line"])
+
+    def test_the_readers_own_typing_is_what_gets_saved(self) -> None:
+        """The whole point: a hand-corrected line must reach the file."""
+        from PySide6.QtGui import QTextCursor
+
+        from tests.test_qt_export import docx_lines
+
+        self._shown(("ther are two", "second line"))
+        cursor = self.window.editor.textCursor()
+        cursor.setPosition(0)
+        cursor.select(QTextCursor.SelectionType.LineUnderCursor)
+        cursor.insertText("there are two")
+        target = self._collect(".docx")
+        self.window.export("docx")
+        self.assertEqual(docx_lines(target)[0], "there are two")
+
+    def test_a_searchable_pdf_keeps_the_page_image(self) -> None:
+        import pymupdf
+
+        page = self._shown()
+        self.window.reader = _FakeReader(page)
+        target = self._collect(".pdf")
+        self.window.export("searchable-pdf")
+        with pymupdf.open(target) as document:
+            self.assertTrue(document[0].get_images())
+
+    def test_a_page_with_no_corrections_is_never_asked_about(self) -> None:
+        """_chosen_view must not raise a dialog it cannot answer headlessly."""
+        self._shown(("plain one", "plain two"))
+        self.assertFalse(self.window.editor.views_differ())
+        self.assertEqual(self.window._chosen_view(), self.window.editor.view)
+
+    def test_a_stale_line_is_queried_before_saving(self) -> None:
+        page = self._shown()
+        self.window.page_view.set_pending(0, True)
+        self.window.editor.set_pending_lines(self.window.page_view.pending_indices())
+        asked: list[str] = []
+        self.window._confirm = lambda title, body: asked.append(title) or False
+        target = self._collect(".pdf")
+        self.window.export("pdf")
+        self.assertTrue(asked, "a save over stale text must ask first")
+        self.assertFalse(target.exists(), "and must write nothing when refused")
+        self.assertIsNotNone(page)
+
+    def test_a_failed_write_is_reported_not_swallowed(self) -> None:
+        import src.app_qt.main_window as window_module
+
+        self._shown()
+        self._collect(".pdf")
+        original = window_module.write_pdf
+        window_module.write_pdf = lambda *a, **k: (_ for _ in ()).throw(OSError("disk full"))
+        try:
+            self.window.export("pdf")
+        finally:
+            window_module.write_pdf = original
+        self.assertEqual([kind for kind, _, _ in self.said], ["warning"])
+        self.assertIn("disk full", self.said[0][2])
+
+
+class _FakeReader:
+    """Stands in for the PageReader: only ``worker.document`` is read on save."""
+
+    def __init__(self, page) -> None:
+        from src.application.mvp_pipeline import OCRDocument
+
+        class _Worker:
+            document = OCRDocument(source_path=Path("page.png"), pages=[page], is_pdf=False)
+
+        self.worker = _Worker()
+
+    def stop(self, timeout_ms: int = 0) -> None:
+        """The window stops its reader when it closes, even a stand-in one."""
+
+
 if __name__ == "__main__":
     unittest.main()

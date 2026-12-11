@@ -95,6 +95,10 @@ class DraftEditor(QTextEdit):
         self._words: list[ReviewWord] = []
         self._spans: list[tuple[int, int, ReviewWord]] = []  # (start, end, word), in document order
         self._released: set[int] = set()
+        # What the user actually typed in each released line. Without this a
+        # re-render - a view toggle, a re-read, a box edit - would put the
+        # model's raw text back and silently throw their typing away.
+        self._edited: dict[int, str] = {}
         # Lines whose box moved but which have not been read again. Their text
         # is stale, so it is drawn as stale rather than left to look current.
         self._pending: set[int] = set()
@@ -128,6 +132,7 @@ class DraftEditor(QTextEdit):
         self._lines = list(lines)
         self._words = list(words)
         self._released.clear()
+        self._edited.clear()
         self._current = None
         self._render()
         self.currentChanged.emit(None)
@@ -178,6 +183,48 @@ class DraftEditor(QTextEdit):
         """Lines the user has typed in freely, which no longer carry highlights."""
         return frozenset(self._released)
 
+    def text_in(self, view: str) -> str:
+        """The draft as text in ``view``, without touching the document.
+
+        This, not ``toPlainText()``, is what an export reads: the document holds
+        one view at a time, and a reader who edited in the exact transcript must
+        still be able to save the clean copy, and the other way round. Released
+        lines contribute the user's own typing verbatim in either view - a line
+        they rewrote has no tracked words left to differ over.
+        """
+        out: list[str] = []
+        for index, text in enumerate(self.line_texts(view)):
+            if self._lines[index][1] and index:
+                out.append("")
+            out.append(text)
+        return "\n".join(out)
+
+    def line_texts(self, view: str) -> list[str]:
+        """One string per line region, in page order, with no paragraph blanks.
+
+        This is the per-box view of the draft, which a searchable PDF needs: its
+        invisible layer is positioned box by box, so it cannot use the blank
+        lines that paragraph breaks add to the readable text.
+        """
+        by_line: dict[int, list[ReviewWord]] = {}
+        for word in self._words:
+            by_line.setdefault(word.line, []).append(word)
+        texts: list[str] = []
+        for index, (raw, _) in enumerate(self._lines):
+            if index in self._pending:
+                texts.append(raw)
+            elif index in self._released:
+                texts.append(self._edited.get(index, raw))
+            else:
+                texts.append("".join(
+                    segment for segment, _ in line_segments(raw, by_line.get(index, []), view)
+                ))
+        return texts
+
+    def views_differ(self) -> bool:
+        """True when the clean copy is not the exact transcript, so the choice matters."""
+        return self.text_in(EXACT) != self.text_in(CLEAN)
+
     # ----------------------------------------------------------------- render
 
     def _render(self) -> None:
@@ -209,9 +256,10 @@ class DraftEditor(QTextEdit):
                     cursor.insertText(raw or "(not read yet)", stale)
                     continue
                 if index in self._released:
-                    # A released line is inserted as its raw text with no spans:
-                    # the model no longer claims to know where its words are.
-                    cursor.insertText(raw, plain)
+                    # A released line is inserted as the user's own text with no
+                    # spans: the model no longer claims to know where its words
+                    # are, and their typing is what the line now says.
+                    cursor.insertText(self._edited.get(index, raw), plain)
                     continue
                 for segment, word in line_segments(raw, by_line.get(index, []), self._view):
                     start = cursor.position()
@@ -534,12 +582,23 @@ class DraftEditor(QTextEdit):
             if line is not None:
                 touched.add(line)
         fresh = {line for line in touched if line not in self._released}
+        self._released |= touched
+        # Every touched line's text is captured, fresh or not: the second
+        # keystroke in an already-released line has to be kept as surely as the
+        # first one, or the export would save a half-finished edit.
+        self._remember_typing(touched)
         if not fresh:
             return
-        self._released |= fresh
         self._spans = [span for span in self._spans if span[2].line not in fresh]
         if self._current is not None and self._current.line in fresh:
             self._current = None
             self.currentChanged.emit(None)
         for line in sorted(fresh):
             self.lineReleased.emit(line)
+
+    def _remember_typing(self, lines: set[int]) -> None:
+        """Copy each named line's current text out of the document into the model."""
+        for line in lines:
+            number = self._block_of(line)
+            if number is not None:
+                self._edited[line] = self.document().findBlockByNumber(number).text()
