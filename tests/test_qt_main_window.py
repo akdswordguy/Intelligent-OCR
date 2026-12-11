@@ -119,6 +119,20 @@ class MainWindowTests(unittest.TestCase):
         window.close()
         window.deleteLater()
 
+    def test_a_first_run_download_is_reported_in_megabytes(self) -> None:
+        """A 1,750 MB download counted in lines would mean nothing to anyone."""
+        self.window._on_download(350_000_000, 1_750_000_000)
+        self.assertEqual(self.window.bar.maximum(), 1_750_000_000)
+        self.assertEqual(self.window.bar.value(), 350_000_000)
+        detail = self.window.detail_label.text()
+        self.assertIn("350 MB", detail)
+        self.assertIn("1,750 MB", detail)
+        self.assertIn("once", detail, "it must say this does not happen every time")
+
+    def test_a_finished_download_stops_saying_it_happens_once(self) -> None:
+        self.window._on_download(1_750_000_000, 1_750_000_000)
+        self.assertNotIn("once", self.window.detail_label.text())
+
     def test_the_page_is_locked_while_a_line_is_being_read(self) -> None:
         """The threading invariant: no box may move while the worker crops one.
 
