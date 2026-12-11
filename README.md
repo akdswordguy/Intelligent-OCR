@@ -255,3 +255,48 @@ From the project root, run:
 ```
 
 The audit re-checks all data paths and split integrity.
+
+## Licensing and data provenance
+
+**The code** in this repository is MIT-licensed; see [`LICENSE`](LICENSE).
+That covers `src/`, `scripts/`, `tests/` and the documents under `docs/`.
+
+**The trained model is not.** Every released checkpoint is fine-tuned on the
+IAM Handwriting Database, which is distributed for **non-commercial research
+use only**. A model's weights carry that restriction with them, so
+`outputs/checkpoints/stage1_v5_20261210/best_model` and every earlier
+checkpoint may be used for research and personal use and **may not be used
+commercially or redistributed as a product**. No checkpoint is committed to
+this repository, and none should be published without re-reading the IAM
+terms.
+
+**No dataset is redistributed here.** Everything under `data/` and `outputs/`
+is git-ignored. To reproduce the work you obtain each source yourself, under
+its own terms:
+
+| Source | Used for | Licence / terms |
+| --- | --- | --- |
+| IAM Handwriting Database (Marti & Bunke, 2002; FKI, University of Bern) | training, and the IAM validation/test benchmarks | Free for **non-commercial research** on registration. Not redistributable. |
+| GNHK (GoodNotes Handwriting; Lee, Chung & Lee, ICDAR 2021) | training only, never a benchmark | **CC BY 4.0** — see the attribution below. |
+| school_notebooks_EN (`ai-forever`) | training, and the held-out school benchmark | MIT |
+| WikiText-103 | the word trigram LM used for rescoring | CC BY-SA 3.0 |
+| 12 handwriting font families (`data/external/fonts`) | synthetic training lines | SIL Open Font License 1.1 |
+| The author's own notebook pages (`data/user_samples`) | the real-page development set | Not distributed; author's own material. |
+
+### GNHK attribution (required by CC BY 4.0)
+
+> GNHK: GoodNotes Handwriting Dataset — Alex W. C. Lee, Jonathan Chung and
+> Marco Lee, *GNHK: A Dataset for English Handwriting in the Wild*, ICDAR 2021.
+> Licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+GNHK was obtained from a third-party mirror after the original distribution
+moved; `scripts/prepare_gnhk.py` records the exact source and archive size it
+was prepared from. It is used for training only and is never reported as a
+benchmark.
+
+### If you fork or publish this
+
+Three things to keep in mind. The code is yours to use under MIT. A checkpoint
+you train from IAM is not, and stays non-commercial. And none of the datasets
+above may be committed — `.gitignore` is what keeps that true, so check it
+before adding a path under `data/` or `outputs/`.
