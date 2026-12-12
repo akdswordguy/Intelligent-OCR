@@ -97,6 +97,28 @@ class LogSetupTests(unittest.TestCase):
         self.assertLessEqual(len(remaining), diagnostics.KEEP_LOGS + 1)
         self.assertIn(path, remaining)
 
+    def test_a_pruned_log_takes_its_crash_file_with_it(self) -> None:
+        folder = self.cache / "logs"
+        folder.mkdir(parents=True)
+        for index in range(diagnostics.KEEP_LOGS + 5):
+            stem = f"run-2026010{index:02d}-000000"
+            (folder / f"{stem}.log").write_text("x", encoding="utf-8")
+            (folder / f"{stem}.crash.log").write_text("", encoding="utf-8")
+        diagnostics.start_logging("run")
+        orphans = [path for path in folder.glob("*.crash.log")
+                   if not path.with_suffix("").with_suffix(".log").exists()]
+        self.assertEqual(orphans, [], "crash files were left behind by pruning")
+
+    def test_another_tag_does_not_push_out_the_runs_being_explained(self) -> None:
+        # A self-test writes logs too, and it must not evict the GUI run
+        # somebody is trying to read.
+        folder = self.cache / "logs"
+        folder.mkdir(parents=True)
+        for index in range(diagnostics.KEEP_LOGS + 5):
+            (folder / f"run-2026010{index:02d}-000000.log").write_text("x", encoding="utf-8")
+        diagnostics.start_logging("selftest")
+        self.assertEqual(len(list(folder.glob("run-*.log"))), diagnostics.KEEP_LOGS + 5)
+
     def test_stopping_releases_the_files_so_they_can_be_deleted(self) -> None:
         """Windows will not delete an open file, and the crash file is kept open."""
         import shutil

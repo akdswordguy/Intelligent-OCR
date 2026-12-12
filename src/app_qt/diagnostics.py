@@ -44,13 +44,24 @@ def log_dir() -> Path:
     return cache_root() / "logs"
 
 
-def _prune(folder: Path) -> None:
-    logs = sorted(folder.glob("run-*.log"), key=lambda path: path.name)
+def _prune(folder: Path, tag: str = "run") -> None:
+    """Keep the last ``KEEP_LOGS`` runs of this tag, crash files included.
+
+    Per tag, because a self-test run must not push out the log of the GUI run
+    somebody is trying to explain. The crash file goes with its log: deleting
+    one and not the other left a folder of orphaned tracebacks with nothing to
+    say which run they came from.
+    """
+    logs = sorted(
+        (path for path in folder.glob(f"{tag}-*.log") if not path.name.endswith(".crash.log")),
+        key=lambda path: path.name,
+    )
     for stale in logs[:-KEEP_LOGS]:
-        try:
-            stale.unlink()
-        except OSError:
-            pass  # a locked or vanished log is not worth failing a launch over
+        for path in (stale, stale.with_suffix(".crash.log")):
+            try:
+                path.unlink()
+            except OSError:
+                pass  # a locked or vanished log is not worth failing a launch over
 
 
 class _StreamToLog:
@@ -193,7 +204,7 @@ def start_logging(tag: str = "run", *, level: int = logging.INFO) -> Path:
     LOGGER.info("log=%s crash=%s", path, _crash_file.name)
     LOGGER.info("pid=%s; create %s to dump every thread into the crash file",
                 os.getpid(), folder / DUMP_REQUEST)
-    _prune(folder)
+    _prune(folder, tag)
     return path
 
 
