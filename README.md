@@ -304,6 +304,47 @@ Both IAM targets - CER and WER under 10% - are met on the sealed split.
 - **The 7 real pages are a development signal, not a held-out estimate.** They
   were read many times while the app was built.
 
+### Reading happens in another process
+
+The window does not import torch. It starts the application again as a child
+process (`--infer-server`), sends it line crops, and gets text and word
+confidences back as JSON; `src/app_qt/infer_child.py` is that child and
+`src/app_qt/child_reader.py` is the near side.
+
+This is not an optimisation. The packaged app died with `0xc0000374` - Windows
+heap corruption - inside the first inference of a page, on the worker thread,
+with a window on screen, and the **same executable read the same page cleanly
+with no display**. A native heap fault cannot be caught, and corruption that is
+merely *detected* during inference may have been done at any earlier moment, so
+there was nothing to handle and nothing to retry. Separating the two is the
+only remedy that does not depend on knowing the mechanism, which was never
+pinned down.
+
+What follows from it:
+
+- **The child must never import Qt.** `tests/test_infer_child.py` runs it in a
+  bare interpreter and fails if `PySide6` appears, and reads `run_app.py` as
+  code to check that `--infer` is dispatched before Qt is imported.
+- **A child that dies is a message, not a crash.** Every failure - a child that
+  will not start, one that stops answering, a timeout, a missing or short reply
+  - becomes "Reading failed, please try again", with the pid, the exit code and
+  the tail of the child's stderr in the log. The self-test forces a failure and
+  asserts the window reports it, stays visible and still paints.
+- **The model is loaded once**, not once a page: the child is kept for the
+  session, so a single-line re-read stays quick. It is stopped when the window
+  closes.
+- **The child is not thread-pinned.** The window pins torch to one thread as
+  insurance against a fault it can no longer have, holding no torch; the child
+  is where reading happens and one thread costs it a factor of six on CPU
+  (10.33 s a line against 1.72 s at torch's default). A cap you set yourself
+  is passed through untouched.
+- **The timeout scales with the page** - 180 s plus 30 s a line - because a
+  25-line page on CPU legitimately takes minutes and a flat timeout would kill
+  a working read.
+
+`IntelligentOCR.exe --infer <page.png> <out.json> [--boxes <boxes.json>]` reads
+a page from the command line with no window at all.
+
 ### Known limits of the app itself
 
 - **A CPU-only machine is slow enough to matter:** 7-10 s a line, so 3-4

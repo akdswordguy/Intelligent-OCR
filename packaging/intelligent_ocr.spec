@@ -16,6 +16,13 @@
 #       outputs/checkpoints/stage1_v5_20261210/best_model/
 #       outputs/lm/wikitext103_3gram_20261027/
 #
+# One executable, two jobs
+# -----------------------
+# The app re-runs this same exe with --infer-server to do its reading in a
+# child process with no Qt in it, after the packaged app died with 0xc0000374
+# inside inference on the worker thread with a window on screen. The dispatch
+# is at the top of scripts/run_app.py, before PySide6 is imported.
+#
 # OpenMP, and why a runtime hook
 # -----------------------------
 # torch brings its own OpenMP runtime, and a frozen build corrupted its heap
@@ -54,6 +61,12 @@ hiddenimports = [
     "src.inference.trocr_inference",
     # Imported by the runtime hook, before anything else.
     "src.app_qt.runtime",
+    # The reader child process and its half of the protocol. run_app.py
+    # imports these inside a function, deliberately, so that starting the
+    # window does not drag torch in; the analysis cannot see them.
+    "src.app_qt.infer_child",
+    "src.app_qt.child_reader",
+    "src.app_qt.line_json",
     "src.application.passes",
     "src.app_qt.camera",
     # Qt's camera and video plugins are loaded by name at runtime.

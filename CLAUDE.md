@@ -227,17 +227,50 @@ reported result depends on.
   document twice with a green verdict**. Both are now waits on the state the
   flow needs, an empty draft fails, dialogs are recorded as failures rather than
   shown, and the window is `show()`n and really painted.
-  **Thread pinning is kept but unproven** (`src/app_qt/runtime.py`,
-  `packaging/rthook_threads.py`): `OMP_NUM_THREADS=1` and
-  `KMP_DUPLICATE_LIB_OK=TRUE` from a PyInstaller runtime hook, plus
-  `set_num_threads(1)` / `set_num_interop_threads(1)`. It costs about 4% here
-  (7.42 s a line against 7.1) because this model on CPU was never using the
-  other 11 cores. Insurance, not a fix - say so.
+  **Thread pinning is kept but unproven, and applies only to the window**
+  (`src/app_qt/runtime.py`, `packaging/rthook_threads.py`): `OMP_NUM_THREADS=1`
+  and `KMP_DUPLICATE_LIB_OK=TRUE` from a PyInstaller runtime hook, plus
+  `set_num_threads(1)` / `set_num_interop_threads(1)`. Insurance, not a fix -
+  say so. **It is never applied in the reader child** (`is_reader_child`), and
+  `child_environment()` strips any cap this process set itself.
+  **The "about 4%" once written here was wrong** - two unmatched runs, reported
+  as a measurement. One thread costs a **factor of six** on CPU: measured with
+  the CPU-only wheel on four crops, 10.33 s a line at 1 thread, 1.96 s at 4,
+  1.72 s at torch's default 8. That error is why the first child build read a
+  page at 15.4 s a line.
   **How to debug the next one.** The window logs every stage, every line as it
   is read, and its pid; `faulthandler` is Unix-only for signals, so creating
   `%LOCALAPPDATA%/IntelligentOCR/logs/dump-now` makes a stuck process write
   every thread's traceback into its crash log and carry on. That is what found
   the dialog. It cannot help if the stuck thread holds the GIL.
+- **Inference runs in a child process; the window has no torch in it**
+  (2026-12-12). The packaged app died with `0xc0000374` inside the first
+  inference of a page, on the worker thread, **with a window on screen**, while
+  the same exe read the same page cleanly headless - so the offscreen gate
+  could not see it and never will. `src/app_qt/infer_child.py` (`--infer`,
+  `--infer-server`, dispatched at the top of `scripts/run_app.py` before Qt is
+  imported) and `src/app_qt/child_reader.py` (`ChildReader`,
+  `ChildRecognizer`). The adapter has the same two methods as
+  `PresetRecognizer`, so `recognize_page`, `reread_region` and `retry_region`
+  are untouched and the crops, not the page, cross the boundary.
+  **Do not put torch back in the window process.** Two tests enforce it: the
+  child is imported in a bare interpreter and fails if PySide6 appears, and
+  `run_app.py` is parsed as code to check the dispatch precedes any Qt import.
+  The self-test records `no torch in this process` and forces a reader failure
+  to prove the window reports it and stays up.
+  Measured: 13-line page read through the child, source (GPU), 2.08 s a line,
+  text identical to in-process - same 547 characters, same 88 review words,
+  same 9,219-byte PDF. The child is kept for the session (the checkpoint is
+  ~25 s to load), stopped when the window closes, and the timeout is 180 s plus
+  30 s a line because a flat 180 s would kill a working 25-line page.
+  **Watch the thread count after any change here.** The first child build
+  inherited the window's one-thread cap and read at 15.4 s a line against the
+  in-process build's 6.0; un-pinning the child is what fixes it, and the child
+  logs `reading with N torch threads` on every start so the next regression is
+  one grep away.
+  **The mechanism was never identified** - not duplicate OpenMP runtimes (only
+  one ships), not thread count (`OMP_NUM_THREADS=1` changed nothing). The split
+  works without knowing it, which is the point.
 - **Still to do for v1.0:** upload the archives (`scripts/publish_assets.py`,
   card at `packaging/MODEL_CARD.md`) - **no HF credentials in this environment**,
   needs `huggingface-cli login` or `HF_TOKEN`; then set `base_url`, rebuild,

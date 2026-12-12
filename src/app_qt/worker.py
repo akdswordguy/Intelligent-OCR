@@ -96,6 +96,23 @@ class ReadPageWorker(QObject):
         """Clear a cancel, so the thread can be asked to do something else."""
         self._cancelled = False
 
+    def shutdown(self) -> None:
+        """Stop the reader child, so closing the window does not leave 1.5 GB behind.
+
+        Called after the thread has finished, from the main thread: by then
+        nothing is talking to the child, and killing a process is safe from
+        either side.
+        """
+        recognizer = getattr(self, "recognizer", None)
+        stop = getattr(recognizer, "stop", None)
+        if callable(stop):
+            try:
+                stop()
+            except Exception as error:  # noqa: BLE001 - closing must not raise
+                from src.app_qt.diagnostics import LOGGER
+
+                LOGGER.warning("the reader child did not stop cleanly: %s", error)
+
     @property
     def cancelled(self) -> bool:
         return self._cancelled
@@ -148,28 +165,22 @@ class ReadPageWorker(QObject):
 
     def _build(self) -> None:
         from src.app_qt import model_store
-        from src.application.mvp_pipeline import PresetRecognizer
+        from src.app_qt.child_reader import ChildRecognizer
+        from src.app_qt.diagnostics import LOGGER
         from src.application.passes import CorrectionPasses, build_passes
-        from src.config import APP_DEFAULT_DECODER, DECODERS
 
         _, assets = model_store.load_manifest()
+        # Resolved here as well as in the child, because a missing model must
+        # be reported by the app rather than by a child that exits.
         checkpoint, language_model = (model_store.resolve(asset) for asset in assets)
+        LOGGER.info("the model is at %s", checkpoint)
 
-        # The import itself is slow (torch), so the stage is announced first.
+        # **No torch in this process.** Reading happens in a child process and
+        # this object only talks to it; see src/app_qt/infer_child.py for the
+        # crash that forced the split. The child is started on the first page
+        # rather than here, so the window is usable while it loads.
         self.stage.emit("Starting the recogniser")
-        from src.inference.trocr_inference import TrOCRInference
-
-        # Pin torch's thread pool before a model exists. Inference runs on this
-        # thread, and an OpenMP pool started underneath a Qt worker corrupted
-        # the heap in the frozen build; src/app_qt/runtime.py has the story.
-        from src.app_qt.runtime import limit_torch_threads
-
-        from src.app_qt.diagnostics import LOGGER
-
-        LOGGER.info("torch intra-op threads: %s", limit_torch_threads())
-
-        backend = TrOCRInference(str(checkpoint))
-        self.recognizer = PresetRecognizer(backend, DECODERS[APP_DEFAULT_DECODER])
+        self.recognizer = ChildRecognizer(cancelled=lambda: self._cancelled)
 
         self.stage.emit("Loading the dictionary")
         try:
@@ -361,3 +372,4 @@ class PageReader(QObject):
         if not self.thread.wait(timeout_ms):  # pragma: no cover - only on a wedged generate
             self.thread.terminate()
             self.thread.wait(2_000)
+        self.worker.shutdown()

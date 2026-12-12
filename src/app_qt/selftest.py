@@ -60,11 +60,15 @@ def run_selftest(
         result["checks"].append({"check": name, "ok": ok, "detail": detail})
         return ok
 
+    # Stopped however this ends: a leaked child holds 1.5 GB and the next run
+    # would be measuring a machine that is still busy with the last one.
+    started_children: list = []
+
     try:
         import os
 
         from src.app_qt import model_store
-        from src.app_qt.runtime import THREAD_ENV, configure_threads, limit_torch_threads
+        from src.app_qt.runtime import THREAD_ENV, configure_threads
         from src.config import APP_DEFAULT_DECODER, PROJECT_ROOT
 
         # Frozen, the runtime hook has already done this and there is nothing
@@ -98,25 +102,25 @@ def run_selftest(
                 raise _Stop
             places[asset.install_as] = str(where)
 
-        started = time.perf_counter()
-        import torch  # noqa: F401
-
-        record("torch", True, {"version": torch.__version__,
-                               "cuda": torch.version.cuda or "cpu only",
-                               "intra-op threads": limit_torch_threads(),
-                               "import seconds": round(time.perf_counter() - started, 1)})
-
-        from src.application.mvp_pipeline import PresetRecognizer
-        from src.config import DECODERS
-        from src.inference.trocr_inference import TrOCRInference
+        # **Not imported here.** torch belongs to the child process now, and
+        # a self-test that loaded it would put torch and Qt back in one
+        # process - which is the combination that crashed. The child is
+        # started instead, which is also what the app does.
+        from src.app_qt.child_reader import ChildReader, ChildRecognizer
 
         checkpoint, language_model = (model_store.resolve(asset) for asset in assets)
         started = time.perf_counter()
-        recognizer = PresetRecognizer(
-            TrOCRInference(str(checkpoint)), DECODERS[APP_DEFAULT_DECODER]
-        )
-        record("checkpoint loaded", True,
-               {"decoder": APP_DEFAULT_DECODER, "seconds": round(time.perf_counter() - started, 1)})
+        child = ChildReader()
+        started_children.append(child)
+        child.start()
+        recognizer = ChildRecognizer(child)
+        record("reader child started", True,
+               {"decoder": APP_DEFAULT_DECODER,
+                "pid": child._process.pid if child._process else None,
+                "seconds": round(time.perf_counter() - started, 1)})
+        record("no torch in this process", "torch" not in sys.modules,
+               "torch is absent, as it must be" if "torch" not in sys.modules
+               else "torch was imported into the window's process")
 
         from src.application.passes import build_passes
 
@@ -156,6 +160,10 @@ def run_selftest(
         record("Qt", True, QtCore.__version__)
 
         if page is not None:
+            # This check's own child goes first. The page flow starts one of
+            # its own, and two loaded checkpoints is 3 GB for no reason.
+            child.stop()
+
             # The offscreen platform, chosen here rather than left to the
             # environment: the point is that this runs with no display at all.
             os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -186,6 +194,11 @@ def run_selftest(
             record("camera support", True, [d.description() for d in QMediaDevices.videoInputs()])
         except ImportError as error:
             record("camera support", False, str(error))
+        # A forced failure, last: the window must report it and stay up.
+        if page is not None:
+            from src.app_qt.page_selftest import survives_a_failed_read
+
+            record("survives a reader that fails", *survives_a_failed_read())
     except _Stop:
         pass
     except Exception as error:  # a failed self-test must say what failed, not vanish
@@ -199,6 +212,8 @@ def run_selftest(
             "traceback": traceback.format_exc().splitlines()[-12:],
         })
 
+    for child in started_children:
+        child.stop()
     return _finish(result, report)
 
 

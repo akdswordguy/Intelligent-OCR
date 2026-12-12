@@ -33,6 +33,8 @@ from pathlib import Path
 
 LOGGER = logging.getLogger("intelligent_ocr")
 KEEP_LOGS = 10  # the last ten runs; a log is a few KB unless something went wrong
+#: Set by the app for its reader child, so both append to one log.
+LOG_PATH_ENV = "INTELLIGENT_OCR_LOG"
 
 _crash_file = None  # kept open for faulthandler's lifetime, deliberately global
 
@@ -57,7 +59,9 @@ def _prune(folder: Path, tag: str = "run") -> None:
         key=lambda path: path.name,
     )
     for stale in logs[:-KEEP_LOGS]:
-        for path in (stale, stale.with_suffix(".crash.log")):
+        # A log may have more than one crash file beside it - the window's and
+        # its reader child's, told apart by pid - so match on the stem.
+        for path in [stale, *folder.glob(f"{stale.stem}*.crash.log")]:
             try:
                 path.unlink()
             except OSError:
@@ -147,6 +151,16 @@ def _stamp() -> str:
     return datetime.now().strftime("%H:%M:%S")
 
 
+def current_log_path() -> Path | None:
+    """The file this process is logging to, if logging has been started."""
+    for handler in LOGGER.handlers:
+        if getattr(handler, "_intelligent_ocr", False):
+            name = getattr(handler, "baseFilename", None)
+            if name:
+                return Path(name)
+    return None
+
+
 def start_logging(tag: str = "run", *, level: int = logging.INFO) -> Path:
     """Install file logging, faulthandler and the exception hooks. Returns the log path.
 
@@ -157,12 +171,23 @@ def start_logging(tag: str = "run", *, level: int = logging.INFO) -> Path:
     folder = log_dir()
     folder.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    path = folder / f"{tag}-{stamp}.log"
+    # The reader child is told to append to the window's log, so one file
+    # tells the whole story of a page in order - the window's stages and the
+    # child's, interleaved as they happened. Reading two files side by side
+    # to reconstruct one minute is how the last crash wasted an afternoon.
+    shared = os.environ.get(LOG_PATH_ENV)
+    path = Path(shared) if shared else folder / f"{tag}-{stamp}.log"
+    folder = path.parent
 
     if any(getattr(handler, "_intelligent_ocr", False) for handler in LOGGER.handlers):
         return Path(getattr(LOGGER.handlers[0], "baseFilename", path))
 
-    handler = logging.FileHandler(path, encoding="utf-8", delay=False)
+    # Append, always. Two processes write this file - the window and its
+    # reader child - and a handler opened "w" keeps its own write position: it
+    # would silently overwrite whatever the child had appended since its last
+    # line. O_APPEND puts every write at the end instead. The name carries a
+    # timestamp, so appending never mixes two runs.
+    handler = logging.FileHandler(path, mode="a", encoding="utf-8", delay=False)
     handler.setFormatter(logging.Formatter(
         "%(asctime)s %(levelname)-7s [%(threadName)s] %(name)s: %(message)s"
     ))
@@ -176,7 +201,11 @@ def start_logging(tag: str = "run", *, level: int = logging.INFO) -> Path:
 
     # faulthandler needs its own file, not the logging handler's: it writes from
     # a signal handler, where acquiring the logging lock could deadlock.
-    _crash_file = (folder / f"{tag}-{stamp}.crash.log").open("w", encoding="utf-8")
+    # The crash file is never shared: two faulthandlers writing one file would
+    # interleave two native tracebacks into nonsense, and this file has to be
+    # readable at precisely the moment nothing else is.
+    _crash_file = (folder / f"{tag}-{stamp}-{os.getpid()}.crash.log").open(
+        "w", encoding="utf-8")
     faulthandler.enable(file=_crash_file, all_threads=True)
     _start_hang_watch()
 

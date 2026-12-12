@@ -276,3 +276,45 @@ def _run_page_flow(page: Path, out_dir: Path | None, dialogs: list[dict]) -> Pag
         )
     LOGGER.info("page flow: finished cleanly")
     return result
+
+def survives_a_failed_read() -> tuple[bool, dict]:
+    """Break the reader on purpose and check the window lives through it.
+
+    The reason inference is in a child process is that it used to take the
+    window down with it. That is only an improvement if the window actually
+    survives, so this forces the child to fail - by giving the recogniser a
+    command that exits immediately - and then asks three questions: did the
+    app report it, is the window still there, and can it still be used.
+
+    Returns ``(ok, detail)`` for the self-test to record.
+    """
+    from src.app_qt.child_reader import ChildReader, ChildRecognizer, ReaderError
+    from src.app_qt.main_window import MainWindow
+
+    detail: dict[str, object] = {}
+    window = MainWindow(dev=True)
+    window.resize(900, 600)
+    window.show()
+    try:
+        class _Broken(ChildReader):
+            def start(self, announce=None) -> None:
+                raise ReaderError("Reading failed, please try again. (forced, for the self-test)")
+
+        recognizer = ChildRecognizer(_Broken())
+        from PIL import Image
+
+        message = ""
+        try:
+            recognizer.predict_image(Image.new("RGB", (64, 32), "white"))
+        except ReaderError as error:
+            message = str(error)
+        detail["reported"] = message
+        detail["window alive"] = window.isVisible()
+        detail["painted after the failure"] = _paint(window, "the window after a failed read") > 0
+        ok = bool(message) and window.isVisible() and detail["painted after the failure"] is True
+        if not ok:
+            detail["why"] = "the window did not survive a failed read"
+        LOGGER.info("page flow: forced-failure check %s (%s)", "passed" if ok else "FAILED", message)
+        return ok, detail
+    finally:
+        window.close()

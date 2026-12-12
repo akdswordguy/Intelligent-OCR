@@ -103,10 +103,16 @@ class LogSetupTests(unittest.TestCase):
         for index in range(diagnostics.KEEP_LOGS + 5):
             stem = f"run-2026010{index:02d}-000000"
             (folder / f"{stem}.log").write_text("x", encoding="utf-8")
-            (folder / f"{stem}.crash.log").write_text("", encoding="utf-8")
+            # Two, as a window and its reader child would leave.
+            (folder / f"{stem}-100.crash.log").write_text("", encoding="utf-8")
+            (folder / f"{stem}-200.crash.log").write_text("", encoding="utf-8")
         diagnostics.start_logging("run")
-        orphans = [path for path in folder.glob("*.crash.log")
-                   if not path.with_suffix("").with_suffix(".log").exists()]
+
+        def has_a_log(crash: Path) -> bool:
+            stem = crash.name.split(".crash.log")[0].rsplit("-", 1)[0]
+            return (folder / f"{stem}.log").exists()
+
+        orphans = [path.name for path in folder.glob("*.crash.log") if not has_a_log(path)]
         self.assertEqual(orphans, [], "crash files were left behind by pruning")
 
     def test_another_tag_does_not_push_out_the_runs_being_explained(self) -> None:
