@@ -173,6 +173,62 @@ class SpecExcludeTests(unittest.TestCase):
         )
         self.assertEqual(hit, [], f"these excludes are imported by the app: {hit}")
 
+    def test_no_exclude_is_imported_while_a_page_is_actually_read(self) -> None:
+        """Importing the modules is not the same as running them.
+
+        This is the hole the silent crash came through: the closure test
+        imported src.inference.line_detection and stopped there, while the
+        detection path loads more as it runs - image codecs, numpy kernels,
+        PDF handlers - none of which an import of the module reveals. So this
+        one *runs* a page: opens a real image, straightens it, detects the
+        lines, and reads them with a stub recogniser, then checks the excludes
+        against everything that got loaded.
+
+        The stub stands in for the model deliberately. Torch and the checkpoint
+        are covered by --selftest; what needs covering here is the page path,
+        and it runs in seconds without them.
+        """
+        import json
+        import subprocess
+
+        sample = PROJECT_ROOT / "data" / "user_samples" / "realtest_20261122" / "name.jpg"
+        if not sample.is_file():
+            self.skipTest("no sample page in this checkout")
+
+        # Exactly what ReadPageWorker.prepare_page and read_page call, in order.
+        script = (
+            "import json, sys\n"
+            "before = set(sys.modules)\n"
+            "from src.application.mvp_pipeline import (apply_detected_lines,\n"
+            "    detect_page_lines, load_document, recognize_page, straighten_page)\n"
+            "class Stub:\n"
+            "    supports_confidence = False\n"
+            "    def predict_image(self, image):\n"
+            "        return 'stub text'\n"
+            "document = load_document(sys.argv[1])\n"
+            "page = document.pages[0]\n"
+            "straighten_page(page)\n"
+            "apply_detected_lines(page, detect_page_lines(page))\n"
+            "assert page.regions, 'no lines detected, so this proves nothing'\n"
+            "recognize_page(page, Stub())\n"
+            "print(json.dumps({'modules': sorted(set(sys.modules) - before),\n"
+            "                  'lines': len(page.regions)}))\n"
+        )
+        result = subprocess.run(
+            [str(self.build_python()), "-c", script, str(sample)],
+            cwd=str(PROJECT_ROOT), capture_output=True, text=True,
+            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+        payload = json.loads(result.stdout.strip().splitlines()[-1])
+        self.assertGreater(payload["lines"], 0, "the page path must really have run")
+        loaded = set(payload["modules"])
+        hit = sorted(
+            exclude for exclude in self.spec_excludes()
+            if any(name == exclude or name.startswith(exclude + ".") for name in loaded)
+        )
+        self.assertEqual(hit, [], f"reading a page imports these excluded modules: {hit}")
+
     def test_the_excludes_list_is_not_silently_empty(self) -> None:
         """A parse that found nothing would make the test above pass for free."""
         excludes = self.spec_excludes()

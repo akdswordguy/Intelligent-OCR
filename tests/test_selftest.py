@@ -33,6 +33,11 @@ class ReportTests(unittest.TestCase):
         self.report = self.folder / "report.json"
 
     def tearDown(self) -> None:
+        # The self-test starts logging, which holds its crash file open on
+        # purpose; without closing it this folder cannot be removed on Windows.
+        from src.app_qt.diagnostics import stop_logging
+
+        stop_logging()
         os.environ.pop("INTELLIGENT_OCR_CACHE", None)
         os.environ.pop("INTELLIGENT_OCR_ROOT", None)
         # Reload after clearing, not just clear: _isolate() reloaded src.config

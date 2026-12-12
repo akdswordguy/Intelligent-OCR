@@ -886,7 +886,15 @@ def run(argv: list[str] | None = None) -> int:
     import argparse
     import sys
 
+    # Before anything else, including Qt: a windowed build has no stdout or
+    # stderr, so until this is installed any failure is a silent exit.
+    from src.app_qt.diagnostics import LOGGER, install_qt_handler, start_logging
+
+    log_path = start_logging("run")
+
     from PySide6.QtWidgets import QApplication
+
+    install_qt_handler()
 
     parser = argparse.ArgumentParser(description="Intelligent OCR")
     parser.add_argument("file", nargs="?", type=Path, help="A picture or PDF to open at startup.")
@@ -899,6 +907,10 @@ def run(argv: list[str] | None = None) -> int:
     parser.add_argument("--fetch", action="store_true",
                         help="With --selftest: download a missing model instead of failing, "
                              "so the first-run experience itself is under test.")
+    parser.add_argument("--page", type=Path,
+                        help="With --selftest: run the whole app flow on this page "
+                             "headless - detect the lines, read them through the worker "
+                             "thread, and export - which is where a GUI-only crash shows.")
     args = parser.parse_args(argv)
 
     if args.selftest:
@@ -906,12 +918,15 @@ def run(argv: list[str] | None = None) -> int:
         # run over a remote session or in a build pipeline.
         from src.app_qt.selftest import run_selftest
 
-        return run_selftest(args.report, args.image, args.expect, args.fetch)
+        return run_selftest(args.report, args.image, args.expect, args.fetch, args.page)
 
+    LOGGER.info("starting the window (dev=%s, file=%s)", args.dev, args.file)
     app = QApplication(sys.argv[:1])
     app.setStyleSheet(stylesheet())
     window = MainWindow(dev=args.dev)
     if args.file is not None:
         window.set_source(args.file)
     window.show()
-    return app.exec()
+    code = app.exec()
+    LOGGER.info("the window closed with code %s (log: %s)", code, log_path)
+    return code

@@ -1,0 +1,127 @@
+"""Logging that has to work when nothing else does.
+
+Every test here is about the case the app was failing in: a windowed build with
+no stdout or stderr, where an exception off the main thread or a hard crash in a
+DLL leaves nothing behind. The log is the only evidence, so it has to exist
+before the failure, cover every thread, and survive a stray print.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from src.app_qt import diagnostics  # noqa: E402
+
+
+class LogSetupTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._dir = tempfile.TemporaryDirectory(prefix="ocr_log_test_")
+        self.cache = Path(self._dir.name).resolve()
+        os.environ["INTELLIGENT_OCR_CACHE"] = str(self.cache)
+        self._handlers = list(diagnostics.LOGGER.handlers)
+        self._root = list(logging.getLogger().handlers)
+        self._hooks = (sys.excepthook, sys.stdout, sys.stderr)
+
+    def tearDown(self) -> None:
+        diagnostics.stop_logging()
+        sys.excepthook, sys.stdout, sys.stderr = self._hooks
+        os.environ.pop("INTELLIGENT_OCR_CACHE", None)
+        self._dir.cleanup()
+
+    def test_the_log_goes_beside_the_model_cache(self) -> None:
+        path = diagnostics.start_logging("unit")
+        self.assertEqual(path.parent, self.cache / "logs")
+        self.assertTrue(path.is_file(), "the file must exist before anything can fail")
+
+    def test_the_log_names_the_run_and_records_the_build(self) -> None:
+        path = diagnostics.start_logging("unit")
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("Intelligent OCR starting", text)
+        self.assertIn("frozen=", text)
+        self.assertIn("platform=", text)
+
+    def test_a_crash_file_is_opened_in_advance(self) -> None:
+        """faulthandler writes from a signal handler; it cannot open a file then."""
+        import faulthandler
+
+        diagnostics.start_logging("unit")
+        self.assertTrue(faulthandler.is_enabled())
+        self.assertIsNotNone(diagnostics._crash_file)
+        self.assertTrue(Path(diagnostics._crash_file.name).is_file())
+
+    def test_an_exception_on_another_thread_is_logged(self) -> None:
+        """The failure the app was dying from: a worker thread, and no console."""
+        import threading
+
+        path = diagnostics.start_logging("unit")
+
+        def boom() -> None:
+            raise RuntimeError("off-thread failure")
+
+        thread = threading.Thread(target=boom, name="TestWorker")
+        thread.start()
+        thread.join()
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("off-thread failure", text)
+        self.assertIn("RuntimeError", text)
+
+    def test_a_missing_stdout_is_replaced_so_a_print_cannot_kill_the_app(self) -> None:
+        """A windowed build gives None, and print to None raises."""
+        sys.stdout = None
+        sys.stderr = None
+        path = diagnostics.start_logging("unit")
+        print("something a library printed")
+        print("to stderr", file=sys.stderr)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("something a library printed", text)
+        self.assertIn("to stderr", text)
+
+    def test_old_logs_are_pruned_but_the_new_one_is_kept(self) -> None:
+        folder = self.cache / "logs"
+        folder.mkdir(parents=True)
+        for index in range(diagnostics.KEEP_LOGS + 5):
+            (folder / f"run-2026010{index:02d}-000000.log").write_text("x", encoding="utf-8")
+        path = diagnostics.start_logging("run")
+        remaining = sorted(folder.glob("run-*.log"))
+        self.assertLessEqual(len(remaining), diagnostics.KEEP_LOGS + 1)
+        self.assertIn(path, remaining)
+
+    def test_stopping_releases_the_files_so_they_can_be_deleted(self) -> None:
+        """Windows will not delete an open file, and the crash file is kept open."""
+        import shutil
+
+        diagnostics.start_logging("unit")
+        diagnostics.stop_logging()
+        shutil.rmtree(self.cache / "logs")  # raises PermissionError if still held
+        self.assertFalse((self.cache / "logs").exists())
+
+    def test_calling_it_twice_does_not_add_a_second_handler(self) -> None:
+        diagnostics.start_logging("unit")
+        count = len(diagnostics.LOGGER.handlers)
+        diagnostics.start_logging("unit")
+        self.assertEqual(len(diagnostics.LOGGER.handlers), count)
+
+    def test_a_handled_exception_is_recorded_with_its_traceback(self) -> None:
+        path = diagnostics.start_logging("unit")
+        try:
+            raise ValueError("handled, but worth keeping")
+        except ValueError as error:
+            diagnostics.log_exception("somewhere", error)
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("handled, but worth keeping", text)
+        self.assertIn("Traceback", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

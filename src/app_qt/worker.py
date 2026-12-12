@@ -120,6 +120,9 @@ class ReadPageWorker(QObject):
             self.document = load_document(self.source)
             self.ready.emit()
         except Exception as error:
+            from src.app_qt.diagnostics import log_exception
+
+            log_exception(f"worker: {type(error).__name__}", error)
             self.failed.emit(str(error))
 
     def _fetch_assets(self) -> None:
@@ -200,6 +203,9 @@ class ReadPageWorker(QObject):
                 boxes=[region.bbox for region in page.regions],
             ))
         except Exception as error:
+            from src.app_qt.diagnostics import log_exception
+
+            log_exception(f"worker: {type(error).__name__}", error)
             self.failed.emit(str(error))
         finally:
             self.busy.emit(False)
@@ -236,6 +242,9 @@ class ReadPageWorker(QObject):
         except _Cancelled:
             pass
         except Exception as error:
+            from src.app_qt.diagnostics import log_exception
+
+            log_exception(f"worker: {type(error).__name__}", error)
             self.failed.emit(str(error))
         finally:
             self.busy.emit(False)
@@ -261,6 +270,9 @@ class ReadPageWorker(QObject):
             )
             self.lineReread.emit(position, index, text)
         except Exception as error:
+            from src.app_qt.diagnostics import log_exception
+
+            log_exception(f"worker: {type(error).__name__}", error)
             self.failed.emit(str(error))
         finally:
             self.busy.emit(False)
@@ -277,6 +289,9 @@ class ReadPageWorker(QObject):
             index = insert_region(page, tuple(bbox))
             self.reread_line(position, index, None)
         except Exception as error:
+            from src.app_qt.diagnostics import log_exception
+
+            log_exception(f"worker: {type(error).__name__}", error)
             self.failed.emit(str(error))
         finally:
             self.busy.emit(False)

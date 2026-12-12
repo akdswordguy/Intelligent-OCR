@@ -18,6 +18,7 @@ a number without changing anything visible.
 from __future__ import annotations
 
 import json
+import os
 import platform
 import sys
 import time
@@ -29,7 +30,8 @@ class _Stop(Exception):
 
 
 def run_selftest(
-    report: Path | None, image: Path | None, expect: str | None, fetch: bool = False
+    report: Path | None, image: Path | None, expect: str | None,
+    fetch: bool = False, page: Path | None = None,
 ) -> int:
     """Check the build end to end. Returns 0 if everything passed.
 
@@ -39,7 +41,13 @@ def run_selftest(
     installed. It is the check to run before publishing a release, and it needs
     no window, so it can run where there is no display.
     """
+    from src.app_qt.diagnostics import LOGGER, start_logging
+
+    log_path = start_logging("selftest")
+    LOGGER.info("self-test beginning (page flow: %s)", page or "not asked for")
+
     result: dict[str, object] = {
+        "log": str(log_path),
         "frozen": bool(getattr(sys, "frozen", False)),
         "python": sys.version.split()[0],
         "platform": platform.platform(),
@@ -106,12 +114,15 @@ def run_selftest(
 
         from PIL import Image
 
+        # Named line_image, not page: `page` is this function's parameter for
+        # the whole-page flow, and shadowing it put a PIL image where a path
+        # belonged. The self-test reported it, which is its job.
         if image is not None:
-            page = Image.open(image).convert("RGB")
+            line_image = Image.open(image).convert("RGB")
         else:
-            page = Image.new("RGB", (640, 64), "white")
+            line_image = Image.new("RGB", (640, 64), "white")
         started = time.perf_counter()
-        text = recognizer.predict_image(page)
+        text = recognizer.predict_image(line_image)
         seconds = round(time.perf_counter() - started, 2)
         record("read a line", True, {"text": text, "seconds": seconds})
 
@@ -132,6 +143,32 @@ def run_selftest(
         from PySide6 import QtCore
 
         record("Qt", True, QtCore.__version__)
+
+        if page is not None:
+            # The offscreen platform, chosen here rather than left to the
+            # environment: the point is that this runs with no display at all.
+            os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+            from PySide6.QtWidgets import QApplication
+
+            QApplication.instance() or QApplication([])
+            record("Qt application", True, "offscreen")
+
+            # The whole app flow: detection, the worker thread, the export.
+            # A one-line read proves the stack; this proves the app.
+            import tempfile
+
+            from src.app_qt.page_selftest import run_page_flow
+
+            started = time.perf_counter()
+            with tempfile.TemporaryDirectory(prefix="ocr-selftest-") as scratch:
+                flow = run_page_flow(page, Path(scratch))
+            record("the whole page flow", True, {
+                "seconds": round(time.perf_counter() - started, 1),
+                "stages": flow["stages"],
+                "words": flow.get("words"),
+                "issues": flow.get("issues"),
+                "text head": (flow.get("text") or "")[:160],
+            })
         try:
             from PySide6.QtMultimedia import QMediaDevices
 
@@ -141,7 +178,15 @@ def run_selftest(
     except _Stop:
         pass
     except Exception as error:  # a failed self-test must say what failed, not vanish
-        record("unhandled", False, f"{type(error).__name__}: {error}")
+        import traceback
+
+        from src.app_qt.diagnostics import log_exception
+
+        log_exception("self-test", error)
+        record("unhandled", False, {
+            "error": f"{type(error).__name__}: {error}",
+            "traceback": traceback.format_exc().splitlines()[-12:],
+        })
 
     return _finish(result, report)
 
