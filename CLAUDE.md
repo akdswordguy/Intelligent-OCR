@@ -203,6 +203,41 @@ reported result depends on.
   `tests/test_packaging.py` now parses the spec's list and compares full dotted
   names, in `.build-venv` (not `.venv`, where `accelerate` is installed and
   transformers imports it).
+- **The build gates itself on a whole page, and the 0xc0000374 crash is still
+  open** (2026-12-12). `scripts/build_release.py` ends by running the built exe
+  over `data/user_samples/image1.png` (13 lines) through the real window and
+  worker, failing the build on a crash, a hang, a bad check or an empty draft;
+  `--no-gate`, `--gate-only`, `--gate-page`. The frozen build passes: 13 lines
+  at **6.04 s a line** on the worker thread, 547 characters, text identical to
+  the same page read from source on the GPU.
+  **What the reported crash was not.** A packaged exe died twice with
+  `0xc0000374` (heap corruption) in the user's GUI, and the faulthandler
+  traceback named `app.exec()` on the main thread - where the heap was next
+  touched, not where it was damaged. The leading theory was torch's OpenMP pool
+  under a Qt worker thread. It is not supported: only one OpenMP runtime ships
+  (`torch/lib/libiomp5md.dll`; `tests/test_runtime.py` fails if a second
+  appears), there is no libgomp anywhere, `OMP_NUM_THREADS=1` changed nothing,
+  and worker-thread inference frozen demonstrably works. **The crash has never
+  been reproduced here and remains unexplained.**
+  **Every "hang" was the self-test, not the app.** `src/app_qt/page_selftest.py`
+  pressed Read before the window's queued slot had taken the detected boxes, so
+  the app raised "Add at least one box first" - a modal dialog with nobody
+  offscreen to dismiss it, which looks exactly like the crash being hunted. It
+  then read the editor before the window had filled it and **exported an empty
+  document twice with a green verdict**. Both are now waits on the state the
+  flow needs, an empty draft fails, dialogs are recorded as failures rather than
+  shown, and the window is `show()`n and really painted.
+  **Thread pinning is kept but unproven** (`src/app_qt/runtime.py`,
+  `packaging/rthook_threads.py`): `OMP_NUM_THREADS=1` and
+  `KMP_DUPLICATE_LIB_OK=TRUE` from a PyInstaller runtime hook, plus
+  `set_num_threads(1)` / `set_num_interop_threads(1)`. It costs about 4% here
+  (7.42 s a line against 7.1) because this model on CPU was never using the
+  other 11 cores. Insurance, not a fix - say so.
+  **How to debug the next one.** The window logs every stage, every line as it
+  is read, and its pid; `faulthandler` is Unix-only for signals, so creating
+  `%LOCALAPPDATA%/IntelligentOCR/logs/dump-now` makes a stuck process write
+  every thread's traceback into its crash log and carry on. That is what found
+  the dialog. It cannot help if the stuck thread holds the GIL.
 - **Still to do for v1.0:** upload the archives (`scripts/publish_assets.py`,
   card at `packaging/MODEL_CARD.md`) - **no HF credentials in this environment**,
   needs `huggingface-cli login` or `HF_TOKEN`; then set `base_url`, rebuild,

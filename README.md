@@ -475,6 +475,39 @@ died because the self-test imported `jiwer` through `src.metrics`, which the
 bundle rightly excludes. Neither would have shown as anything but a window that
 did not open.
 
+**The build gates itself on a whole page.** `scripts/build_release.py` finishes
+by running the built executable over
+[data/user_samples/image1.png](data/user_samples/image1.png) - 13 handwritten
+lines - through the real window and the real worker thread, and fails the build
+on a crash, a hang, a bad check or an empty draft. `--no-gate` turns it off,
+`--gate-only` runs it against a build that already exists, `--gate-page` picks
+another page.
+
+```powershell
+.\.build-venv\Scripts\python.exe scripts\build_release.py --out dist\app   # builds, then gates
+.\.build-venv\Scripts\python.exe scripts\build_release.py --gate-only --out dist\app
+```
+
+Two things that gate learned the hard way, both of which made it *hang* rather
+than fail, which looks exactly like the crash it is hunting:
+
+* **A modal dialog offscreen waits for ever.** The flow pressed Read before the
+  window's own queued slot had put the detected boxes on screen, so the app
+  said "Add at least one box first" to nobody. Every `QMessageBox` in the flow
+  is now recorded instead of shown, and counts as a failure.
+* **A queued slot has not run when the signal that triggers it returns.** The
+  flow read the editor the moment the worker announced the page, got an empty
+  string, and exported an empty document - twice, with a green verdict. It now
+  waits for the state it needs and fails if the draft stays empty.
+
+**When a page does die, the log says where.** The window logs each stage and
+each line as it is read, and the pid plus a dump trick:
+create `%LOCALAPPDATA%\IntelligentOCR\logs\dump-now` and a stuck process
+writes every thread's traceback into its crash log and keeps running. That is
+how the "OpenMP deadlock" above turned out to be a dialog. It works only while
+the stuck thread holds no GIL; `faulthandler.register` is Unix-only, hence the
+file.
+
 ### Why torch and not ONNX Runtime
 
 This revises [docs/FINAL_APP_SPEC.md](docs/FINAL_APP_SPEC.md), which chose ONNX

@@ -61,8 +61,18 @@ def run_selftest(
         return ok
 
     try:
+        import os
+
         from src.app_qt import model_store
+        from src.app_qt.runtime import THREAD_ENV, configure_threads, limit_torch_threads
         from src.config import APP_DEFAULT_DECODER, PROJECT_ROOT
+
+        # Frozen, the runtime hook has already done this and there is nothing
+        # left to set; the check records the values either way, because a
+        # thread setting that failed to apply is exactly what used to crash.
+        configure_threads()
+        record("thread settings", True,
+               {name: os.environ.get(name) for name in THREAD_ENV})
 
         record("project root", True, str(PROJECT_ROOT))
         base_url, assets = model_store.load_manifest()
@@ -93,6 +103,7 @@ def run_selftest(
 
         record("torch", True, {"version": torch.__version__,
                                "cuda": torch.version.cuda or "cpu only",
+                               "intra-op threads": limit_torch_threads(),
                                "import seconds": round(time.perf_counter() - started, 1)})
 
         from src.application.mvp_pipeline import PresetRecognizer

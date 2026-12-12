@@ -103,6 +103,107 @@ class BuildScriptTests(unittest.TestCase):
         self.assertTrue(self.module.SPEC.is_file(), self.module.SPEC)
 
 
+class GateTests(unittest.TestCase):
+    """The build reads a page with the exe it made, and fails if that fails.
+
+    The crash this gate exists for happens only in a frozen build, so the
+    gate is the only check between a broken release and a user. These tests
+    stand in for the executable: what matters is that every way of failing
+    fails the build.
+    """
+
+    def setUp(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "build_release_gate", PROJECT_ROOT / "scripts" / "build_release.py")
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+        self.app = Path(self.enterContext(__import__("tempfile").TemporaryDirectory()))
+        self.executable = self.app / "IntelligentOCR.exe"
+        self.executable.write_bytes(b"not really an executable")
+
+    def _gate(self, run):
+        # ``self.module.subprocess`` is the one real subprocess module, so this
+        # has to be put back exactly as it was: restoring it from a fresh
+        # ``import subprocess`` restores the stand-in, which silently broke
+        # every later test that runs a command.
+        import io
+        import subprocess
+        from contextlib import redirect_stdout
+
+        original = subprocess.run
+        subprocess.run = run
+        try:
+            with redirect_stdout(io.StringIO()) as out:
+                code = self.module.gate(self.app, self.module.GATE_PAGE, timeout=1)
+        finally:
+            subprocess.run = original
+        return code, out.getvalue()
+
+    def test_a_passing_self_test_passes_the_build(self) -> None:
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append(command)
+            return __import__("subprocess").CompletedProcess(command, 0)
+
+        code, text = self._gate(fake_run)
+        self.assertEqual(code, 0)
+        self.assertIn("Gate passed", text)
+        self.assertIn("--page", calls[0])
+        self.assertIn("--selftest", calls[0])
+
+    def test_a_crash_fails_the_build_and_is_named(self) -> None:
+        def fake_run(command, **kwargs):
+            # What Windows reports for heap corruption.
+            return __import__("subprocess").CompletedProcess(command, 3221226356)
+
+        code, text = self._gate(fake_run)
+        self.assertEqual(code, 1)
+        self.assertIn("GATE FAILED", text)
+        self.assertIn("heap corruption", text)
+
+    def test_a_hang_fails_the_build(self) -> None:
+        import subprocess as sub
+
+        def fake_run(command, **kwargs):
+            raise sub.TimeoutExpired(command, kwargs.get("timeout", 1))
+
+        code, text = self._gate(fake_run)
+        self.assertEqual(code, 1)
+        self.assertIn("GATE FAILED", text)
+        self.assertIn("hang", text)
+
+    def test_a_failed_check_fails_the_build(self) -> None:
+        def fake_run(command, **kwargs):
+            return __import__("subprocess").CompletedProcess(command, 1)
+
+        code, _ = self._gate(fake_run)
+        self.assertEqual(code, 1)
+
+    def test_it_says_so_rather_than_passing_when_there_is_no_executable(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+
+        self.executable.unlink()
+        with redirect_stdout(io.StringIO()) as out:
+            code = self.module.gate(self.app, self.module.GATE_PAGE)
+        self.assertEqual(code, 1)
+        self.assertIn("nothing to gate", out.getvalue())
+
+    def test_the_gate_page_is_a_real_photograph_in_the_repository(self) -> None:
+        self.assertTrue(self.module.GATE_PAGE.is_file(), self.module.GATE_PAGE)
+
+    def test_the_gate_is_on_unless_it_is_turned_off(self) -> None:
+        import inspect
+
+        signature = inspect.signature(self.module.build)
+        self.assertIs(signature.parameters["run_gate"].default, True)
+        self.assertIn("--no-gate", self.module.main.__doc__ or
+                      (PROJECT_ROOT / "scripts" / "build_release.py").read_text(encoding="utf-8"))
+
+
 class SpecExcludeTests(unittest.TestCase):
     """Every exclude in the spec must be a module the app really does not import.
 

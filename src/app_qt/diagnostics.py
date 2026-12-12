@@ -82,6 +82,60 @@ class _StreamToLog:
         return False
 
 
+#: Create this file in the log folder and a hung app writes every thread's
+#: traceback into its crash log, then deletes the file and carries on.
+DUMP_REQUEST = "dump-now"
+_hang_watch: threading.Event | None = None
+
+
+def _start_hang_watch(interval: float = 2.0) -> bool:
+    """Make a hang dumpable, not only a crash.
+
+    A crash dumps itself; a deadlock says nothing at all, and a deadlock is one
+    of the two shapes the frozen OpenMP bug took - the headless page flow
+    simply stopped, with no CPU and no output, and killing it then tells you
+    nothing about where it stopped. ``faulthandler`` can dump on a signal, but
+    ``faulthandler.register`` is Unix-only, so on Windows the trigger has to be
+    something else: a file.
+
+        New-Item "$env:LOCALAPPDATA\IntelligentOCR\logs\dump-now"
+
+    A daemon thread watches for it. This can only work while the deadlocked
+    thread is inside native code with the GIL released, which is the case for
+    an OpenMP wait inside torch; a thread stuck holding the GIL stops this
+    watcher too, and then only a native debugger will do.
+    """
+    global _hang_watch
+
+    if _hang_watch is not None:
+        return True
+    stop = threading.Event()
+    request = log_dir() / DUMP_REQUEST
+
+    def watch() -> None:
+        while not stop.wait(interval):
+            try:
+                if not request.exists():
+                    continue
+                request.unlink(missing_ok=True)
+                if _crash_file is None:
+                    continue
+                _crash_file.write(f"\n--- every thread, asked for at {_stamp()} ---\n")
+                faulthandler.dump_traceback(file=_crash_file, all_threads=True)
+                _crash_file.flush()
+            except Exception:  # noqa: BLE001 - a diagnostic must never raise
+                return
+
+    thread = threading.Thread(target=watch, name="hang-watch", daemon=True)
+    thread.start()
+    _hang_watch = stop
+    return True
+
+
+def _stamp() -> str:
+    return datetime.now().strftime("%H:%M:%S")
+
+
 def start_logging(tag: str = "run", *, level: int = logging.INFO) -> Path:
     """Install file logging, faulthandler and the exception hooks. Returns the log path.
 
@@ -113,6 +167,7 @@ def start_logging(tag: str = "run", *, level: int = logging.INFO) -> Path:
     # a signal handler, where acquiring the logging lock could deadlock.
     _crash_file = (folder / f"{tag}-{stamp}.crash.log").open("w", encoding="utf-8")
     faulthandler.enable(file=_crash_file, all_threads=True)
+    _start_hang_watch()
 
     if sys.stdout is None:
         sys.stdout = _StreamToLog(logging.INFO)
@@ -136,6 +191,8 @@ def start_logging(tag: str = "run", *, level: int = logging.INFO) -> Path:
     LOGGER.info("platform=%s", platform.platform())
     LOGGER.info("executable=%s", sys.executable)
     LOGGER.info("log=%s crash=%s", path, _crash_file.name)
+    LOGGER.info("pid=%s; create %s to dump every thread into the crash file",
+                os.getpid(), folder / DUMP_REQUEST)
     _prune(folder)
     return path
 
@@ -148,7 +205,7 @@ def stop_logging() -> None:
     be deleted while it lives, and a test that cannot clean up after itself
     fails the next one.
     """
-    global _crash_file
+    global _crash_file, _hang_watch
 
     import faulthandler
 
@@ -158,6 +215,9 @@ def stop_logging() -> None:
                 handler.close()
                 logger.removeHandler(handler)
     faulthandler.disable()
+    if _hang_watch is not None:
+        _hang_watch.set()
+        _hang_watch = None
     if _crash_file is not None:
         _crash_file.close()
         _crash_file = None

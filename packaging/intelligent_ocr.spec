@@ -16,6 +16,15 @@
 #       outputs/checkpoints/stage1_v5_20261210/best_model/
 #       outputs/lm/wikitext103_3gram_20261027/
 #
+# OpenMP, and why a runtime hook
+# -----------------------------
+# torch brings its own OpenMP runtime, and a frozen build corrupted its heap
+# (0xc0000374) while a page was being read. Pinning the pool to one thread is
+# insurance against that, not a proven fix - read the honest version in
+# src/app_qt/runtime.py. OpenMP reads its environment when its DLL loads, so
+# the settings have to be in place before the first import, and a runtime hook
+# is the only thing that runs that early.
+#
 # Torch, not ONNX
 # ---------------
 # FINAL_APP_SPEC originally said ONNX Runtime. It was then measured: ONNX fp32
@@ -43,6 +52,8 @@ datas += [(str(PROJECT_ROOT / "packaging" / "assets.json"), "packaging")]
 hiddenimports = [
     # The app imports these inside functions, so the analysis cannot see them.
     "src.inference.trocr_inference",
+    # Imported by the runtime hook, before anything else.
+    "src.app_qt.runtime",
     "src.application.passes",
     "src.app_qt.camera",
     # Qt's camera and video plugins are loaded by name at runtime.
@@ -77,7 +88,7 @@ analysis = Analysis(
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
-    runtime_hooks=[],
+    runtime_hooks=[str(PROJECT_ROOT / "packaging" / "rthook_threads.py")],
     excludes=excludes,
     noarchive=False,
 )

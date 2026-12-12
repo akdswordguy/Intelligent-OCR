@@ -159,6 +159,15 @@ class ReadPageWorker(QObject):
         self.stage.emit("Starting the recogniser")
         from src.inference.trocr_inference import TrOCRInference
 
+        # Pin torch's thread pool before a model exists. Inference runs on this
+        # thread, and an OpenMP pool started underneath a Qt worker corrupted
+        # the heap in the frozen build; src/app_qt/runtime.py has the story.
+        from src.app_qt.runtime import limit_torch_threads
+
+        from src.app_qt.diagnostics import LOGGER
+
+        LOGGER.info("torch intra-op threads: %s", limit_torch_threads())
+
         backend = TrOCRInference(str(checkpoint))
         self.recognizer = PresetRecognizer(backend, DECODERS[APP_DEFAULT_DECODER])
 
@@ -300,6 +309,12 @@ class ReadPageWorker(QObject):
         return getattr(self.passes, name, None) if self.passes is not None else None
 
     def _on_lines(self, done: int, total: int) -> None:
+        # Logged, not only signalled: when this thread stopped dead in a frozen
+        # build the last thing in the log was "reading 13 lines", which does not
+        # say whether it managed one. A line number does.
+        from src.app_qt.diagnostics import LOGGER
+
+        LOGGER.info("line %s of %s read", done, total)
         self.lineProgress.emit(done, total)
         if self._cancelled:
             raise _Cancelled()

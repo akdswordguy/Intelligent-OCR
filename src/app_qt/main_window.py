@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from src.app_qt.diagnostics import LOGGER
 from src.app_qt.draft_editor import DraftEditor
 from src.app_qt.export import write_docx, write_pdf, write_searchable_pdf
 from src.app_qt.page_view import PageView
@@ -446,6 +447,7 @@ class MainWindow(QMainWindow):
         self.screens.setCurrentIndex(START)
 
     def set_source(self, path: Path) -> None:
+        LOGGER.info("opening %s", path)
         self.source = Path(path)
         self.chosen.setText(self.source.name)
         self.read_button.setEnabled(True)
@@ -470,6 +472,10 @@ class MainWindow(QMainWindow):
         )
         worker = self.reader.worker
         worker.stage.connect(self.stage_label.setText)
+        # Logged as well as shown. A GUI run used to leave nothing in the log
+        # between "starting the window" and a silent exit, which says only that
+        # it died, not where; the stages are what the app was doing.
+        worker.stage.connect(lambda text: LOGGER.info("stage: %s", text))
         worker.lineProgress.connect(self._on_lines)
         worker.downloadProgress.connect(self._on_download)
         worker.ready.connect(self._on_ready)
@@ -485,6 +491,7 @@ class MainWindow(QMainWindow):
 
     def _on_prepared(self, prepared) -> None:
         """Show the detected boxes before any reading happens."""
+        LOGGER.info("page %s prepared: %s boxes", prepared.position, len(prepared.boxes))
         self.page = self.reader.worker.document.pages[prepared.position]
         self.position = prepared.position
         self._box_indices = list(range(len(prepared.boxes)))
@@ -533,6 +540,7 @@ class MainWindow(QMainWindow):
         self._refresh_box_status()
 
     def _read_kept_boxes(self) -> None:
+        LOGGER.info("reading %s boxes", len(self._box_indices))
         if not self._box_indices:
             QMessageBox.information(self, "Nothing to read", "Add at least one box first.")
             return
@@ -583,6 +591,7 @@ class MainWindow(QMainWindow):
         self.page_view.setEnabled(not busy)
 
     def _on_page_ready(self, result) -> None:
+        LOGGER.info("page %s read: %s lines", result.position, len(result.page.regions))
         self.page = result.page
         self.position = result.position
         self._show_draft()
@@ -596,6 +605,7 @@ class MainWindow(QMainWindow):
         self._refresh_status()
 
     def _on_failed(self, message: str) -> None:
+        LOGGER.error("the reader reported: %s", message)
         QMessageBox.warning(self, "Could not read the page", message)
         self.screens.setCurrentIndex(DRAFT if self.page is not None and self.page.recognized else START)
 
@@ -891,6 +901,14 @@ def run(argv: list[str] | None = None) -> int:
     from src.app_qt.diagnostics import LOGGER, install_qt_handler, start_logging
 
     log_path = start_logging("run")
+
+    # Before anything imports torch. In the frozen app a runtime hook has
+    # already done this, earlier than any of our code can run; from source
+    # this is the earliest point. See src/app_qt/runtime.py.
+    from src.app_qt.runtime import configure_threads
+
+    applied = configure_threads()
+    LOGGER.info("thread settings: set %s", applied or "nothing (already set)")
 
     from PySide6.QtWidgets import QApplication
 

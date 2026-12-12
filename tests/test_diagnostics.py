@@ -123,5 +123,51 @@ class LogSetupTests(unittest.TestCase):
         self.assertIn("Traceback", text)
 
 
+
+class HangDumpTests(unittest.TestCase):
+    """A deadlock has to be diagnosable too, not only a crash."""
+
+    def setUp(self) -> None:
+        self.folder = tempfile.TemporaryDirectory()
+        os.environ["INTELLIGENT_OCR_CACHE"] = self.folder.name
+
+    def tearDown(self) -> None:
+        diagnostics.stop_logging()
+        os.environ.pop("INTELLIGENT_OCR_CACHE", None)
+        self.folder.cleanup()
+
+    def test_a_watcher_dumps_every_thread_when_the_file_appears(self) -> None:
+        import time
+
+        diagnostics.start_logging("hang")
+        request = diagnostics.log_dir() / diagnostics.DUMP_REQUEST
+        request.write_text("", encoding="utf-8")
+        crash = next(diagnostics.log_dir().glob("hang-*.crash.log"))
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and request.exists():
+            time.sleep(0.2)
+        self.assertFalse(request.exists(), "the request file was never picked up")
+        # Give the dump a moment to reach the file after the request is gone.
+        for _ in range(20):
+            if "every thread" in crash.read_text(encoding="utf-8", errors="replace"):
+                break
+            time.sleep(0.2)
+        text = crash.read_text(encoding="utf-8", errors="replace")
+        self.assertIn("every thread", text)
+        self.assertIn("Thread", text)
+
+    def test_the_log_says_where_to_ask_for_a_dump(self) -> None:
+        path = diagnostics.start_logging("hang")
+        diagnostics.stop_logging()
+        text = path.read_text(encoding="utf-8")
+        self.assertIn(f"pid={os.getpid()}", text)
+        self.assertIn(diagnostics.DUMP_REQUEST, text)
+
+    def test_stopping_shuts_the_watcher_down(self) -> None:
+        diagnostics.start_logging("hang")
+        self.assertIsNotNone(diagnostics._hang_watch)
+        diagnostics.stop_logging()
+        self.assertIsNone(diagnostics._hang_watch)
+
 if __name__ == "__main__":
     unittest.main()
