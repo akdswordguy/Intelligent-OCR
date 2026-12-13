@@ -29,12 +29,32 @@ Three things it is not:
   read them and do it badly. Delete those boxes before reading.
 - **Not a layout engine.** It reads lines in reading order. Columns, tables,
   marginalia and diagrams come out as lines of text.
-- **Not fast.** See [Install and run](#install-and-run) for the real numbers: a
+- **Not fast.** See [Install and run](#install-and-run-from-source) for the real numbers: a
   page takes seconds on a GPU and minutes on a CPU.
 
-## Install and run
+## Download (Windows)
 
-Windows, Python 3.13, and about 4 GB of disk for the environment and the model.
+Grab the latest release - no build needed:
+
+**[KIRA.OCR v1.1 for Windows](https://github.com/akdswordguy/Intelligent-OCR/releases/download/v1.1/KiraOCR-v1.1-Windows.zip)** (~283 MB)
+
+Unzip it anywhere and run `KiraOCR.exe`.
+
+- Windows SmartScreen may warn you, because the app is **not code-signed**:
+  click **More info**, then **Run anyway**. (Nothing here can make that warning
+  go away except a signing certificate.)
+- On first launch it downloads the handwriting model, about 1.5 GB, **once** -
+  roughly 4 to 15 minutes depending on your connection. It is checked against a
+  SHA-256 before anything is installed, and kept in
+  `%LOCALAPPDATA%\IntelligentOCR`.
+- After that it works **fully offline**. Nothing is uploaded, ever.
+
+Windows 10 or 11, 64-bit. There is no macOS or Linux build.
+
+## Install and run (from source)
+
+For development, training, or any platform without a release. Windows,
+Python 3.13, and about 4 GB of disk for the environment and the model.
 
 ```powershell
 git clone <this repository>
