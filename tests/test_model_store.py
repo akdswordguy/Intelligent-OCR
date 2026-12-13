@@ -211,6 +211,24 @@ class FetchTests(unittest.TestCase):
         self.assertIn("100%", said[2])
         self.assertNotIn("min left", said[2], "nothing is left when it is done")
 
+    def test_each_asset_is_timed_from_its_own_start(self) -> None:
+        """One reporter serves every download in a run, so its clock must restart.
+
+        It did not: the second asset was timed from the first one's start and
+        reported 0.4 MB/s for a file moving at about seven, with an estimate to
+        match. Caught in the log of the first real first-run fetch.
+        """
+        said = []
+        clock = iter([0.0, 200.0, 201.0, 211.0])
+        report = model_store.periodic(said.append, every_seconds=10.0,
+                                      clock=lambda: next(clock))
+        report(0, 1_400_000_000)              # the big asset starts
+        report(1_400_000_000, 1_400_000_000)  # and finishes, 200 s later
+        report(0, 87_000_000)                 # a different asset begins
+        report(75_000_000, 87_000_000)        # 10 s later: 7.5 MB/s, not 0.4
+        self.assertIn("0 of 87 MB", said[2])
+        self.assertIn("7.5 MB/s", said[3])
+
     def test_the_self_test_reports_the_download_rather_than_going_quiet(self) -> None:
         """The fetch path must pass a real announce and a real progress callback."""
         import ast

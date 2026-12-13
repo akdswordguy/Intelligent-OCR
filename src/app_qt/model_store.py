@@ -65,11 +65,19 @@ def periodic(report: Callable[[str], None], *, every_seconds: float = 10.0,
     import time as _time
 
     now = clock or _time.monotonic
-    state = {"started": None, "last": None}
+    state = {"started": None, "last": None, "total": None, "done": 0}
 
     def announce(done: int, total: int) -> None:
         moment = now()
-        if state["started"] is None:
+        # One reporter is shared by every asset in a run, so the clock has to
+        # restart when a new transfer does - otherwise the second download is
+        # timed from the first one's start and reports a rate several times too
+        # low, with an estimate to match. Measured at 0.4 MB/s for a file that
+        # was moving at seven.
+        fresh = state["started"] is None or total != state["total"] or done < state["done"]
+        state["total"] = total
+        state["done"] = done
+        if fresh:
             state["started"] = moment
             state["last"] = moment
             report(f"0 of {total / 1e6:,.0f} MB")
