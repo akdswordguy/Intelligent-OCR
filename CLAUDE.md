@@ -92,7 +92,7 @@ At the end of each phase, list cleanup candidates with their sizes, then
 Never delete anything under `data/`, or the only copy of a checkpoint that a
 reported result depends on.
 
-## Known state (2026-12-11)
+## Known state (2026-12-13)
 - **App checkpoint: `outputs/checkpoints/stage1_v5_20261210/best_model`**
   (`APP_CHECKPOINT`), since 2026-12-11. Full validation, `beam4_suppress`:
   CER 3.22%, WER 8.10%, 0% empty (strict 3.34% / 8.49%). Both IAM targets met.
@@ -182,11 +182,13 @@ reported result depends on.
   **Split distribution** (`src/app_qt/model_store.py`): the model and LM are
   published as two zips, **1,428 MB + 87 MB = 1,515 MB**, fetched on first run
   into `%LOCALAPPDATA%/IntelligentOCR` and SHA-256 verified before install.
-  Hashes are in `packaging/assets.json`; `base_url` is **still empty** - set it
-  after upload and rebuild, or override with `INTELLIGENT_OCR_BASE_URL`.
+  Hashes are in `packaging/assets.json`, and **`base_url` is set** (2026-12-13)
+  to `https://huggingface.co/akdswordguy/intelligent-ocr-v5/resolve/main`;
+  override it with `INTELLIGENT_OCR_BASE_URL`.
   `--with-model` still gives one ~2.5 GB folder; both shapes share one lookup
   path (cache, then beside the exe, which is also how a checkout resolves).
-  Archives are in `dist/assets/`, app in `dist/app/IntelligentOCR/` (gitignored).
+  App in `dist/app/KiraOCR/` (gitignored). **`dist/assets/` is gone** - the two
+  archives live on Hugging Face now, and `--assets` rebuilds them when needed.
 - **`--selftest` is how you tell whether a build works** (`src/app_qt/selftest.py`).
   A windowed exe has no console, so a broken build is silent. It runs the whole
   stack with no window or display, writes a JSON report and returns the verdict
@@ -271,10 +273,77 @@ reported result depends on.
   **The mechanism was never identified** - not duplicate OpenMP runtimes (only
   one ships), not thread count (`OMP_NUM_THREADS=1` changed nothing). The split
   works without knowing it, which is the point.
-- **Still to do for v1.0:** upload the archives (`scripts/publish_assets.py`,
-  card at `packaging/MODEL_CARD.md`) - **no HF credentials in this environment**,
-  needs `huggingface-cli login` or `HF_TOKEN`; then set `base_url`, rebuild,
-  write the cleanup plan (wait for approval), and tag v1.0.
+- **v1.0 and v1.1 are released** (both 2026-12-13, hours apart). Both on GitHub at
+  `akdswordguy/Intelligent-OCR`, built from `.build-venv`, gated on a whole page
+  before upload, and each asset's SHA-256 was checked by downloading the
+  published file back and re-hashing it - not assumed from the local copy.
+  * v1.0 `IntelligentOCR-v1.0-Windows.zip`, 296,794,390 B,
+    sha256 `7e36c2a7...606e80`, tag `v1.0`.
+  * v1.1 `KiraOCR-v1.1-Windows.zip`, 297,323,407 B,
+    sha256 `df0131ee...8afc3b`, tag `v1.1` at commit `45c8eef`.
+  **Both HF and GitHub are authenticated in this environment** - `hf` as
+  `akdswordguy`, and GitHub CLI 2.106.1 (installed 2026-12-13, at
+  `%ProgramFiles%\GitHub CLI\gh.exe`, not on PATH in an existing shell) with
+  `repo` scope. The earlier note here saying there were no HF credentials is
+  obsolete. **Never put a token in a file or in chat**: the user runs
+  `hf auth login` / `gh auth login` and the CLI is used already-authenticated.
+  **Zip the release with Python's `zipfile`, not PowerShell's
+  `ZipFile.CreateFromDirectory`.** .NET Framework 4.x writes every entry with a
+  backslash separator, which violates the ZIP spec; Windows Explorer hides it,
+  but `unzip` on macOS or Linux extracts 4,289 flat files literally named
+  `KiraOCR\_internal\...`. The first v1.0 archive had exactly that and was
+  rebuilt. `tests/test_branding.py` does not catch this - check it by hand.
+- **The app is KIRA.OCR since v1.1** (2026-12-13, `src/app_qt/branding.py`,
+  `src/app_qt/splash.py`). Only the user-facing name changed: the package is
+  still `src.app_qt`, the logger still `intelligent_ocr`, and the download
+  cache still `%LOCALAPPDATA%/IntelligentOCR` - renaming that last one would
+  hide a user's already-fetched 1.5 GB model from the app that fetched it, and
+  `tests/test_branding.py` enforces all three. The executable and its folder
+  are now **`KiraOCR.exe`** in `dist/app/KiraOCR/`; the spec, `build_release.py`
+  and the gate were renamed together, because a mismatch there builds cleanly
+  and only fails at the gate.
+  **`asset_path` resolves through `sys._MEIPASS`, never `config.PROJECT_ROOT`.**
+  They are different places in a frozen build - the model sits beside the
+  executable, the branding files ship inside the bundle - so conflating them
+  finds the icon only when running from source.
+  **The splash is pure Qt in the window process and must stay torch-free** (a
+  test parses its imports). It plays the GIF once by stopping at
+  `frameCount()-1`, hands over when both the animation has finished and a
+  2,600 ms minimum has passed, and is skipped entirely by `--selftest` and by
+  the reader child. **`QMovie.isValid()` is not a sufficient guard**: it only
+  reports that Qt found a handler for the format, so a truncated GIF passes it,
+  plays nothing, and leaves every launch staring at a blank card for the full
+  3 s safety timer. Frame 0 is decoded instead - which also fixed the aspect
+  fit, since `currentImage()` is null before playback.
+- **The export is typeset, not pinned to a corner** (2026-12-13,
+  `src/application/layout.py` shared by both writers). A4, 25 mm sides /
+  22 mm top, 11.5 pt body at 17 pt leading, `#1f2937`, 9 pt after each
+  paragraph, one draft line per paragraph, flowing onto page 2+.
+  **The reported cause was wrong and worth remembering**: it was blamed on
+  "fixed `drawString` coordinates", but there is no reportlab and no
+  `drawString` in this project - the PDF was already a flowable
+  `QTextDocument`. The real defect was a dpi confusion, and two more were
+  found by measuring: no page 2 at all, and **no extractable text** (every
+  glyph drawn as a filled box).
+  **Qt resolves a font's point size through the paint device's dpi (300 for
+  `QPdfWriter`) but scales a block's margins and fixed line height by
+  `device dpi / 96`.** The two conversions differ; converting block metrics
+  through 300 gave 81.3 pt leading. `LAYOUT_DPI = 96.0` is why. Qt also
+  **collapses adjacent block margins to the larger of the two**, which
+  silently swallowed the blank-line gap until it was added to the top margin.
+- **The first-run download has a timeout and says how it is going**
+  (2026-12-13, `src/app_qt/model_store.py`). `urlopen` had none, so a quiet
+  connection would have blocked for ever; it is 60 s now, and a stall raises
+  `AssetError` naming the URL rather than a bare `TimeoutError`.
+  **The reported "hang" was not one** - a thread dump (drop
+  `%LOCALAPPDATA%/IntelligentOCR/logs/dump-now`) put it in `ssl.read`, and the
+  killed run's scratch folder held 785 MB already downloaded. Three things made
+  a working download look dead: the self-test passed `announce=lambda: None`
+  and no progress callback, the part-file lives in a scratch subfolder, and
+  **Windows reports 0 bytes for a file still open for buffered writing**.
+  `model_store.periodic` now logs MB, percentage, rate and an estimate every
+  10 s. Throughput varies a lot - 1.8 to 9.4 MB/s measured - so quote first-run
+  time as roughly 4-15 minutes, not a single number.
 - **No printed-vs-handwritten classifier exists.** GNHK's `type: H`/`P` is
   dataset annotation used by `src/data/gnhk.py` to keep printed lines out of
   training, not a predictor. Filtering printed regions automatically would mean

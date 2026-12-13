@@ -1,4 +1,7 @@
-# Intelligent OCR
+# KIRA.OCR
+
+*(the repository, the package and the logs are still `intelligent_ocr`;
+only the product's name changed, in v1.1)*
 
 Reads handwritten pages on your own machine and gives you an editable draft.
 
@@ -138,7 +141,7 @@ Raw IAM forms are in `data/raw/iam/archive/`; cropped line images and split CSVs
 
 The retired `microsoft/trocr-base-handwritten` baseline obtained CER 0.0607 and WER 0.3201 on 1,925 test samples. This is historical context only, not the independent Stage1 experiment.
 
-## Current project status (2026-12-11)
+## Current project status (2026-12-13)
 
 Target: CER < 10% and WER < 10% on full validation (2,078 lines). Roadmap:
 [docs/IMPROVEMENT_PLAN.md](docs/IMPROVEMENT_PLAN.md).
@@ -248,8 +251,34 @@ Target: CER < 10% and WER < 10% on full validation (2,078 lines). Roadmap:
   Word-style review editor (B3), the B2 auto-correct engine and the
   writer-spelling pass. The app loads `stage1_v5_20261210` with
   `beam4_suppress` and the precision-tuned doubtful-word thresholds
-  (0.40 / 0.26). B2 and the writer-spelling pass are still tuned against
-  earlier checkpoints and are marked stale in `src/config.py`.
+  (0.40 / 0.26). B2 and the writer-spelling pass are retuned for v5, so
+  nothing in `src/config.py` is stale.
+- **Shipped.** The two assets are published on Hugging Face at
+  [akdswordguy/intelligent-ocr-v5](https://huggingface.co/akdswordguy/intelligent-ocr-v5)
+  (weights only - no IAM data, no training images), and `base_url` in
+  `packaging/assets.json` points at them, so a packaged app downloads the
+  model on first run without a token.
+- **Released (2026-12-13).** Two Windows builds, each gated on a whole page
+  before upload, with the published asset downloaded back and re-hashed to
+  confirm what users actually get:
+  [v1.0](https://github.com/akdswordguy/Intelligent-OCR/releases/tag/v1.0),
+  `IntelligentOCR-v1.0-Windows.zip`, 296,794,390 B, sha256 `7e36c2a7...606e80`;
+  [v1.1](https://github.com/akdswordguy/Intelligent-OCR/releases/tag/v1.1),
+  `KiraOCR-v1.1-Windows.zip`, 297,323,407 B, sha256 `df0131ee...8afc3b`.
+- **v1.1 is the KIRA.OCR rebrand**: the product name, an app icon, and an
+  animated splash that plays once while the window is built behind it. The
+  executable is now `KiraOCR.exe`. Internals are untouched - the package is
+  still `src.app_qt`, the logger `intelligent_ocr`, the cache
+  `%LOCALAPPDATA%\IntelligentOCR` - so an existing installation keeps the
+  1.5 GB model it already downloaded.
+- **The export is typeset** (v1.1): A4, 25 mm sides, 11.5 pt body at 17 pt
+  leading, one draft line per paragraph, flowing onto page 2 and beyond, in
+  both the PDF and the Word file. It previously wrote everything in a tiny
+  font in the top-left corner of a single page, with no extractable text.
+- **The first-run download is bounded and reports progress** (v1.1): a 60 s
+  socket timeout, and megabytes, percentage, rate and an estimate logged every
+  ten seconds. Throughput varies enough that first-run time is best quoted as
+  **roughly 4-15 minutes** for the 1,515 MB.
 
 ## Results
 
@@ -342,7 +371,7 @@ What follows from it:
   25-line page on CPU legitimately takes minutes and a flat timeout would kill
   a working read.
 
-`IntelligentOCR.exe --infer <page.png> <out.json> [--boxes <boxes.json>]` reads
+`KiraOCR.exe --infer <page.png> <out.json> [--boxes <boxes.json>]` reads
 a page from the command line with no window at all.
 
 ### Known limits of the app itself
@@ -465,7 +494,9 @@ into `packaging/assets.json`. Upload both to a host that serves plain files over
 HTTPS - a Hugging Face model repository is the obvious one - then set `base_url`
 in that file to the download prefix (for Hugging Face,
 `https://huggingface.co/<user>/<repo>/resolve/main`) and **rebuild the app**, so
-the bundled manifest carries it.
+the bundled manifest carries it. This is done: `base_url` is
+`https://huggingface.co/akdswordguy/intelligent-ocr-v5/resolve/main`, and
+`scripts/publish_assets.py` is what uploaded them.
 
 On first run the app fetches them into `%LOCALAPPDATA%\IntelligentOCR`, before
 torch is even imported, and shows megabytes on the progress screen - "Getting
@@ -491,7 +522,7 @@ PyInstaller would unpack 1.7 GB into a temporary folder on every launch.
 ### Checking a build
 
 ```powershell
-dist\app\IntelligentOCR\IntelligentOCR.exe --selftest --report check.json `
+dist\app\KiraOCR\KiraOCR.exe --selftest --report check.json `
   --image <a line crop> --expect "<what it says>"
 ```
 
