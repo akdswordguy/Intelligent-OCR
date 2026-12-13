@@ -433,6 +433,34 @@ def _proposed_changes(raw_text: str, corrected_text: str) -> list[dict[str, obje
 
 
 def _write_docx(path: Path, pages: list[str]) -> None:
+    """The draft as a Word package: one paragraph per line, laid out like the PDF.
+
+    The measurements come from ``src/application/layout.py``, the same ones the
+    PDF writer uses, so the two exports of one draft are the same shape. Without
+    the section and paragraph properties below the file carries no formatting at
+    all and Word supplies its own - a different typeface, a different size and
+    one-inch margins - which is why a draft used to look like two unrelated
+    documents depending on which button saved it.
+
+    Word measures a page in twips (a twentieth of a point) and a typeface in
+    half-points, so every number here is scaled on its way out.
+    """
+    from src.application.layout import (
+        BLANK_LINE_POINTS,
+        BODY_COLOUR,
+        BODY_POINT_SIZE,
+        LINE_HEIGHT_POINTS,
+        MARGIN_SIDE_MM,
+        MARGIN_TOP_MM,
+        PAGE_HEIGHT_POINTS,
+        PAGE_WIDTH_POINTS,
+        PARAGRAPH_SPACE_POINTS,
+        mm_to_twips,
+    )
+
+    def twips(points: float) -> str:
+        return str(round(points * 20))
+
     word_namespace = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
     content_types_namespace = "http://schemas.openxmlformats.org/package/2006/content-types"
     package_relationship_namespace = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -440,19 +468,93 @@ def _write_docx(path: Path, pages: list[str]) -> None:
     ET.register_namespace("w", word_namespace)
     ET.register_namespace("", content_types_namespace)
 
-    document = ET.Element(f"{{{word_namespace}}}document")
-    body = ET.SubElement(document, f"{{{word_namespace}}}body")
+    def tag(name: str) -> str:
+        return f"{{{word_namespace}}}{name}"
+
+    def add_paragraph(parent, line: str, *, space_after: float, page_break: bool):
+        """One draft line as one Word paragraph, carrying its own formatting.
+
+        ``line`` may be empty, which is how a page break gets a paragraph to
+        live on; the run is only added when there is something to say.
+        """
+        paragraph = ET.SubElement(parent, tag("p"))
+        properties = ET.SubElement(paragraph, tag("pPr"))
+        # "exact" rather than "auto": the PDF sets a fixed 17 pt line, and a
+        # multiple of Word's own idea of single spacing would not match it.
+        # 17 pt is comfortably more than 11.5 pt type needs, so nothing clips.
+        ET.SubElement(
+            properties,
+            tag("spacing"),
+            {
+                tag("line"): twips(LINE_HEIGHT_POINTS),
+                tag("lineRule"): "exact",
+                tag("after"): twips(space_after),
+            },
+        )
+        ET.SubElement(properties, tag("jc"), {tag("val"): "left"})
+        run_properties = ET.SubElement(properties, tag("rPr"))
+        ET.SubElement(run_properties, tag("sz"), {tag("val"): str(round(BODY_POINT_SIZE * 2))})
+        ET.SubElement(run_properties, tag("color"), {tag("val"): BODY_COLOUR.lstrip("#").upper()})
+        if page_break or line:
+            run = ET.SubElement(paragraph, tag("r"))
+            properties_of_run = ET.SubElement(run, tag("rPr"))
+            ET.SubElement(properties_of_run, tag("sz"), {tag("val"): str(round(BODY_POINT_SIZE * 2))})
+            ET.SubElement(
+                properties_of_run, tag("color"), {tag("val"): BODY_COLOUR.lstrip("#").upper()}
+            )
+            if page_break:
+                ET.SubElement(run, tag("br"), {tag("type"): "page"})
+            if line:
+                text_element = ET.SubElement(run, tag("t"), {f"{{{xml_namespace}}}space": "preserve"})
+                text_element.text = line
+        return paragraph
+
+    document = ET.Element(tag("document"))
+    body = ET.SubElement(document, tag("body"))
     for page_index, text in enumerate(pages):
-        if page_index:
-            page_break = ET.SubElement(body, f"{{{word_namespace}}}p")
-            run = ET.SubElement(page_break, f"{{{word_namespace}}}r")
-            ET.SubElement(run, f"{{{word_namespace}}}br", {f"{{{word_namespace}}}type": "page"})
+        owed_break = page_index > 0
+        gap = 0.0
+        previous = None
         for line in text.split("\n"):
-            paragraph = ET.SubElement(body, f"{{{word_namespace}}}p")
-            run = ET.SubElement(paragraph, f"{{{word_namespace}}}r")
-            text_element = ET.SubElement(run, f"{{{word_namespace}}}t", {f"{{{xml_namespace}}}space": "preserve"})
-            text_element.text = line
-    ET.SubElement(body, f"{{{word_namespace}}}sectPr")
+            if not line.strip():
+                # Never dropped: a blank line widens the space below the line
+                # above it, the same gap the PDF opens.
+                gap += BLANK_LINE_POINTS
+                if previous is not None:
+                    previous.find(tag("pPr")).find(tag("spacing")).set(
+                        tag("after"), twips(PARAGRAPH_SPACE_POINTS + gap)
+                    )
+                continue
+            previous = add_paragraph(
+                body,
+                line,
+                space_after=PARAGRAPH_SPACE_POINTS,
+                page_break=owed_break,
+            )
+            owed_break = False
+            gap = 0.0
+        if owed_break:
+            add_paragraph(body, "", space_after=PARAGRAPH_SPACE_POINTS, page_break=True)
+
+    section = ET.SubElement(body, tag("sectPr"))
+    ET.SubElement(
+        section,
+        tag("pgSz"),
+        {tag("w"): twips(PAGE_WIDTH_POINTS), tag("h"): twips(PAGE_HEIGHT_POINTS)},
+    )
+    ET.SubElement(
+        section,
+        tag("pgMar"),
+        {
+            tag("top"): str(mm_to_twips(MARGIN_TOP_MM)),
+            tag("bottom"): str(mm_to_twips(MARGIN_TOP_MM)),
+            tag("left"): str(mm_to_twips(MARGIN_SIDE_MM)),
+            tag("right"): str(mm_to_twips(MARGIN_SIDE_MM)),
+            tag("header"): "0",
+            tag("footer"): "0",
+            tag("gutter"): "0",
+        },
+    )
 
     content_types = ET.Element(f"{{{content_types_namespace}}}Types")
     ET.SubElement(
