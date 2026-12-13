@@ -145,6 +145,95 @@ class FetchTests(unittest.TestCase):
         self.assertIn("model.zip", message)
         self.assertIn(str(self.cache / self.asset.install_as), message)
 
+    def test_the_download_cannot_wait_for_ever(self) -> None:
+        """Without a timeout a quiet connection blocks the app indefinitely.
+
+        This is the defect behind "--selftest --fetch hangs": the download was
+        in fact running, but nothing bounded it and nothing reported it, so a
+        slow transfer and a dead one looked the same from outside.
+        """
+        seen = {}
+        real = model_store.urllib.request.urlopen
+
+        def spy(url, *args, **kwargs):
+            seen.update(kwargs)
+            return real(url, *args, **kwargs)
+
+        model_store.urllib.request.urlopen = spy
+        try:
+            model_store.download(self.asset, self.base_url)
+        finally:
+            model_store.urllib.request.urlopen = real
+        self.assertEqual(seen.get("timeout"), model_store.TIMEOUT_SECONDS)
+
+    def test_a_stalled_download_says_so_instead_of_raising_a_bare_timeout(self) -> None:
+        class Stalled:
+            headers = {"Content-Length": "4096"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self, _size):
+                raise TimeoutError("timed out")
+
+        model_store.urllib.request.urlopen = lambda *a, **k: Stalled()
+        try:
+            with self.assertRaises(AssetError) as caught:
+                model_store.download(self.asset, self.base_url)
+        finally:
+            import importlib
+
+            importlib.reload(model_store.urllib.request)
+        message = str(caught.exception)
+        self.assertIn("stopped downloading", message)
+        self.assertIn("model.zip", message)
+        self.assertIn(str(self.cache / self.asset.install_as), message)
+
+    def test_progress_is_reported_now_and_then_with_a_rate(self) -> None:
+        """What makes a long download visibly alive rather than apparently stuck."""
+        said = []
+        clock = iter([0.0, 1.0, 5.0, 30.0, 60.0])
+        report = model_store.periodic(said.append, every_seconds=10.0,
+                                      clock=lambda: next(clock))
+        report(0, 1_000_000_000)
+        report(100_000_000, 1_000_000_000)   # 1 s in: too soon to speak again
+        report(200_000_000, 1_000_000_000)   # 5 s in: still too soon
+        report(600_000_000, 1_000_000_000)   # 30 s in: due
+        report(1_000_000_000, 1_000_000_000)  # finished: always said
+        self.assertEqual(len(said), 3, said)
+        self.assertIn("0 of 1,000 MB", said[0])
+        self.assertIn("60%", said[1])
+        self.assertIn("MB/s", said[1])
+        self.assertIn("min left", said[1])
+        self.assertIn("100%", said[2])
+        self.assertNotIn("min left", said[2], "nothing is left when it is done")
+
+    def test_the_self_test_reports_the_download_rather_than_going_quiet(self) -> None:
+        """The fetch path must pass a real announce and a real progress callback."""
+        import ast
+        import inspect
+
+        from src.app_qt import selftest
+
+        source = inspect.getsource(selftest.run_selftest)
+        call = next(
+            node for node in ast.walk(ast.parse(source.lstrip()))
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "ensure"
+        )
+        passed = {keyword.arg for keyword in call.keywords}
+        self.assertIn("announce", passed)
+        self.assertIn("progress", passed)
+        for keyword in call.keywords:
+            self.assertNotIsInstance(
+                keyword.value, ast.Lambda,
+                f"{keyword.arg} must not be a lambda that throws the message away",
+            )
+
     def test_a_truncated_download_is_caught_by_the_checksum(self) -> None:
         """The failure mode of a dropped connection, which is the likely one."""
         archive = self.published / "model.zip"

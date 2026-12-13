@@ -41,7 +41,52 @@ from typing import Callable, Iterable, Sequence
 MARKER = ".asset.json"  # written inside an installed asset: what it is and its hash
 CHUNK = 1 << 20  # 1 MiB: big enough that progress is cheap, small enough to feel live
 
+#: Seconds to wait for the connection, and for each read, before giving up.
+#: Without one, ``urlopen`` blocks for ever on a connection that goes quiet,
+#: and a caller with no progress to show cannot tell that from a slow file -
+#: which is exactly how a 14-minute download got reported as a hang. Generous,
+#: because the CDN can take a few seconds to produce the first block of a
+#: large object, and a timeout that fires on a working download is worse than
+#: none at all.
+TIMEOUT_SECONDS = 60.0
+
 Progress = Callable[[int, int], None]
+
+
+def periodic(report: Callable[[str], None], *, every_seconds: float = 10.0,
+             clock: Callable[[], float] | None = None) -> Progress:
+    """A progress callback that says how it is going, now and then.
+
+    A 1.5 GB download is minutes of silence otherwise, and silence from a
+    windowless process is indistinguishable from a hang - the thing this whole
+    module is most likely to be blamed for. Throttled by time rather than by
+    byte count so the rate of messages does not depend on the connection.
+    """
+    import time as _time
+
+    now = clock or _time.monotonic
+    state = {"started": None, "last": None}
+
+    def announce(done: int, total: int) -> None:
+        moment = now()
+        if state["started"] is None:
+            state["started"] = moment
+            state["last"] = moment
+            report(f"0 of {total / 1e6:,.0f} MB")
+            return
+        if done < total and moment - state["last"] < every_seconds:
+            return
+        state["last"] = moment
+        elapsed = max(moment - state["started"], 1e-6)
+        rate = done / 1e6 / elapsed
+        share = f"{100 * done / total:.0f}%" if total else "?"
+        left = ""
+        if rate > 0 and total > done:
+            left = f", about {(total - done) / 1e6 / rate / 60:.0f} min left"
+        report(f"{done / 1e6:,.0f} of {total / 1e6:,.0f} MB ({share}) "
+               f"at {rate:,.1f} MB/s{left}")
+
+    return announce
 
 
 @dataclass(frozen=True)
@@ -176,7 +221,7 @@ def download(
     with tempfile.TemporaryDirectory(prefix="ocr-asset-", dir=str(target.parent)) as scratch:
         archive = Path(scratch) / asset.archive
         try:
-            with urllib.request.urlopen(url) as response:  # noqa: S310 - a configured URL
+            with urllib.request.urlopen(url, timeout=TIMEOUT_SECONDS) as response:  # noqa: S310
                 declared = int(response.headers.get("Content-Length") or asset.bytes)
                 done = 0
                 if progress is not None:
@@ -196,6 +241,15 @@ def download(
             raise AssetError(
                 f"{asset.name} could not be downloaded from {url} ({error.reason}). "
                 f"Download it by hand and unpack it into {target}."
+            ) from error
+        except TimeoutError as error:
+            # A read that stalls raises this rather than URLError, and left
+            # uncaught it would reach the caller as a bare timeout with no URL
+            # in it and nothing to do about it.
+            raise AssetError(
+                f"{asset.name} stopped downloading from {url} with nothing received for "
+                f"{TIMEOUT_SECONDS:.0f} seconds. Try again, or download it by hand and "
+                f"unpack it into {target}."
             ) from error
 
         _verify(archive, asset)

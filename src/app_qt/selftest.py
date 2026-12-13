@@ -85,7 +85,20 @@ def run_selftest(
         if fetch and model_store.missing(assets):
             outstanding = model_store.missing(assets)
             started = time.perf_counter()
-            model_store.ensure(assets, base_url, announce=lambda text: None)
+            # Said out loud, into the log. Fetching 1,515 MB takes minutes, and
+            # a windowless process that says nothing for minutes is reported as
+            # a hang - which is what happened. The log is the only channel here.
+            LOGGER.info(
+                "fetching %s: %s MB from %s",
+                ", ".join(asset.name for asset in outstanding),
+                f"{model_store.total_bytes(outstanding) / 1e6:,.0f}",
+                base_url or "(no base_url configured)",
+            )
+            model_store.ensure(
+                assets, base_url,
+                announce=LOGGER.info,
+                progress=model_store.periodic(LOGGER.info),
+            )
             record("downloaded what was missing", True, {
                 "assets": [asset.name for asset in outstanding],
                 "megabytes": round(model_store.total_bytes(outstanding) / 1e6),
