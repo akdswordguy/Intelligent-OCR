@@ -34,6 +34,12 @@ The *code* of the project is MIT-licensed and carries no such restriction. The
 weights are not the code. If you build on this, train your own checkpoint from
 data you are licensed for.
 
+**This repository holds weights only.** It contains the fine-tuned checkpoint
+and the word trigram language model, and nothing else: no IAM data, no training
+images, no transcripts. The IAM Handwriting Database is **not** redistributed
+here and is not ours to redistribute — obtain it from its own maintainers,
+under their terms, if you need it.
+
 ## What it is
 
 - **Base model:** `microsoft/trocr-base-stage1`. Deliberately **not**

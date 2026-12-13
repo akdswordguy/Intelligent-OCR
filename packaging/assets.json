@@ -10,7 +10,7 @@
     "An empty base_url means the app will not download: it then expects both",
     "assets to be beside the executable or already in the cache, and says so."
   ],
-  "base_url": "",
+  "base_url": "https://huggingface.co/akdswordguy/intelligent-ocr-v5/resolve/main",
   "assets": [
     {
       "name": "the handwriting model",
