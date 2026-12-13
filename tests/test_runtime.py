@@ -112,8 +112,8 @@ class BundledOpenMPTests(unittest.TestCase):
     """Exactly one OpenMP runtime may ship. Two in one process is the crash."""
 
     CANDIDATES = (
-        PROJECT_ROOT / "dist" / "app" / "IntelligentOCR",
-        PROJECT_ROOT / "dist" / "IntelligentOCR",
+        PROJECT_ROOT / "dist" / "app" / "KiraOCR",
+        PROJECT_ROOT / "dist" / "KiraOCR",
     )
 
     def test_only_one_openmp_runtime_is_in_the_bundle(self):

@@ -168,7 +168,7 @@ def gate(app: Path, page: Path, *, timeout: int = GATE_TIMEOUT_SECONDS) -> int:
     A crash, a hang and a failed check are all a failed build. Nothing here is
     cleaned up on failure: the report and the log are the evidence.
     """
-    executable = app / "IntelligentOCR.exe"
+    executable = app / "KiraOCR.exe"
     if not executable.exists():
         print(f"No executable at {executable}; nothing to gate.")
         return 1
@@ -222,7 +222,7 @@ def build(out: Path, *, work: Path, with_model: bool = False,
     if result.returncode:
         return result.returncode
 
-    app = out / "IntelligentOCR"
+    app = out / "KiraOCR"
     if with_model:
         for name, source in payload():
             target = app / name
@@ -230,7 +230,7 @@ def build(out: Path, *, work: Path, with_model: bool = False,
             print(f"copying {human(folder_bytes(source))} -> {target}")
             shutil.copytree(source, target)
         print(f"\nRelease folder: {app}  ({human(folder_bytes(app))})")
-        print("Run IntelligentOCR.exe from inside that folder; the model is found beside it.")
+        print("Run KiraOCR.exe from inside that folder; the model is found beside it.")
     else:
         print(f"\nApp folder: {app}  ({human(folder_bytes(app))})")
         print("No model inside: it is fetched on first run into")
@@ -270,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.assets:
         return build_assets(args.out)
     if args.gate_only:
-        return gate(args.out / "IntelligentOCR", args.gate_page)
+        return gate(args.out / "KiraOCR", args.gate_page)
     return build(args.out, work=args.work, with_model=args.with_model,
                  run_gate=not args.no_gate, gate_page=args.gate_page)
 

@@ -17,7 +17,7 @@ if this process dies, the GUI reports it and stays up.
 It is reached by re-running the application executable, which in a frozen build
 is the app itself and so already has torch and the model cache:
 
-    IntelligentOCR.exe --infer <straightened page.png> <out.json> --boxes <boxes.json>
+    KiraOCR.exe --infer <straightened page.png> <out.json> --boxes <boxes.json>
 
 Two ways in, one body:
 

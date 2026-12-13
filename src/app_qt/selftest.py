@@ -6,7 +6,7 @@ find the model, import torch, load the checkpoint, read one line - and writes
 what happened to a file, with an exit code. It is the acceptance test for a
 release, and it is the only way to tell from outside whether an exe is sound.
 
-    IntelligentOCR.exe --selftest --report check.json [--image line.png]
+    KiraOCR.exe --selftest --report check.json [--image line.png]
 
 With ``--image`` and ``--expect`` it also checks *what* was read, so a packaged
 app can be shown to read a line exactly as the development checkout does. That

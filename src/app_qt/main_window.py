@@ -23,7 +23,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QAction, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from src.app_qt.branding import APP_NAME, asset_path
 from src.app_qt.diagnostics import LOGGER
 from src.app_qt.draft_editor import DraftEditor
 from src.app_qt.export import write_docx, write_pdf, write_searchable_pdf
@@ -127,7 +128,10 @@ class MainWindow(QMainWindow):
         self._syncing = False
         self._busy = False
 
-        self.setWindowTitle("Intelligent OCR" + (" [dev]" if dev else ""))
+        self.setWindowTitle(APP_NAME + (" [dev]" if dev else ""))
+        icon = asset_path("icon.ico")
+        if icon.is_file():  # a missing icon is a plain window, not a failure
+            self.setWindowIcon(QIcon(str(icon)))
         self.resize(1240, 820)
 
         self.screens = QStackedWidget()
@@ -914,7 +918,7 @@ def run(argv: list[str] | None = None) -> int:
 
     install_qt_handler()
 
-    parser = argparse.ArgumentParser(description="Intelligent OCR")
+    parser = argparse.ArgumentParser(description=APP_NAME)
     parser.add_argument("file", nargs="?", type=Path, help="A picture or PDF to open at startup.")
     parser.add_argument("--dev", action="store_true", help="Show the developer menu and confidence figures.")
     parser.add_argument("--selftest", action="store_true",
@@ -941,10 +945,49 @@ def run(argv: list[str] | None = None) -> int:
     LOGGER.info("starting the window (dev=%s, file=%s)", args.dev, args.file)
     app = QApplication(sys.argv[:1])
     app.setStyleSheet(stylesheet())
-    window = MainWindow(dev=args.dev)
-    if args.file is not None:
-        window.set_source(args.file)
-    window.show()
+    icon = asset_path("icon.ico")
+    if icon.is_file():  # the taskbar reads this one, the window its own
+        app.setWindowIcon(QIcon(str(icon)))
+
+    # The splash belongs to a normal launch only: --selftest returned above,
+    # and --infer/--infer-server never reach this module at all (the dispatch
+    # is at the top of scripts/run_app.py, before Qt is imported).
+    from src.app_qt.splash import MINIMUM_MS, show_splash
+
+    splash = show_splash()
+    if splash is None:
+        window = MainWindow(dev=args.dev)
+        if args.file is not None:
+            window.set_source(args.file)
+        window.show()
+    else:
+        app.processEvents()  # paint the first frame before the window is built
+        window = MainWindow(dev=args.dev)
+        if args.file is not None:
+            window.set_source(args.file)
+
+        # Two things must happen before the window appears, in either order:
+        # the animation finishes, and the splash has been up long enough not to
+        # flash past. The handover is driven by whichever lands last.
+        state = {"animation": False, "minimum": False, "handed_over": False}
+
+        def hand_over() -> None:
+            if not all((state["animation"], state["minimum"])) or state["handed_over"]:
+                return
+            state["handed_over"] = True
+            splash.fade_out(window.show)
+
+        def animation_done() -> None:
+            state["animation"] = True
+            hand_over()
+
+        def minimum_passed() -> None:
+            state["minimum"] = True
+            hand_over()
+
+        splash.finished.connect(animation_done)
+        QTimer.singleShot(MINIMUM_MS, minimum_passed)
+
     code = app.exec()
     LOGGER.info("the window closed with code %s (log: %s)", code, log_path)
     return code

@@ -120,7 +120,7 @@ class GateTests(unittest.TestCase):
         self.module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.module)
         self.app = Path(self.enterContext(__import__("tempfile").TemporaryDirectory()))
-        self.executable = self.app / "IntelligentOCR.exe"
+        self.executable = self.app / "KiraOCR.exe"
         self.executable.write_bytes(b"not really an executable")
 
     def _gate(self, run):

@@ -1,4 +1,4 @@
-# PyInstaller spec for the Intelligent OCR app.
+# PyInstaller spec for the KIRA.OCR app (internally still intelligent_ocr).
 #
 # Run it through scripts/build_release.py, not directly: that script checks the
 # environment first and assembles the release folder afterwards.
@@ -11,8 +11,8 @@
 # into a temporary folder on every launch, and a model kept outside the bundle
 # can be replaced without a rebuild.
 #
-#     IntelligentOCR/
-#       IntelligentOCR.exe
+#     KiraOCR/
+#       KiraOCR.exe
 #       outputs/checkpoints/stage1_v5_20261210/best_model/
 #       outputs/lm/wikitext103_3gram_20261027/
 #
@@ -55,6 +55,10 @@ datas += collect_data_files("transformers", include_py_files=False)
 datas += collect_data_files("tokenizers", include_py_files=False)
 # The asset manifest is read at runtime to find or fetch the model.
 datas += [(str(PROJECT_ROOT / "packaging" / "assets.json"), "packaging")]
+# Branding: the window/taskbar icon and the launch animation. These go
+# *inside* the bundle, unlike the model, so src/app_qt/branding.py resolves
+# them through sys._MEIPASS rather than through config.PROJECT_ROOT.
+datas += [(str(PROJECT_ROOT / "assets"), "assets")]
 
 hiddenimports = [
     # The app imports these inside functions, so the analysis cannot see them.
@@ -113,11 +117,12 @@ executable = EXE(
     analysis.scripts,
     [],
     exclude_binaries=True,
-    name="IntelligentOCR",
+    name="KiraOCR",
     debug=False,
     strip=False,
     upx=False,  # UPX breaks Qt plugin loading often enough not to risk it
     console=False,  # a GUI app: no console window
+    icon=str(PROJECT_ROOT / "assets" / "icon.ico"),
 )
 
 collection = COLLECT(
@@ -126,5 +131,5 @@ collection = COLLECT(
     analysis.datas,
     strip=False,
     upx=False,
-    name="IntelligentOCR",
+    name="KiraOCR",
 )
